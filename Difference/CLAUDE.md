@@ -1,0 +1,103 @@
+# Planet 6 Diff — only what moves shows (macOS FFGL effect)
+
+Arena name **Planet 6 Diff**, ID **`P6DF`** (never change it: compositions
+store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
+off disk except its shaders; works on a clip, layer, group or composition.
+
+## What it does
+
+Each frame is compared with the previous one. Per pixel and channel:
+
+```
+motion = clamp( ( |now - previous| - Threshold ) * Gain, 0, 1 )
+trail  = max( motion, trail * Keep )        // Keep from DiffMath, per frame
+```
+
+`Output` shows the clip where it moved (Clip), the coloured trail
+(Difference) or a white mask (Mask); `Mix` blends with the input. This is the
+TouchDesigner recipe — Cache/Feedback TOP difference with a max-blend
+feedback loop and Level-style decay — done in one shader pass.
+
+## Parameters (append-only: panel position = index)
+
+| # | Name | Range | Default | |
+|---|---|---|---|---|
+| 0 | Threshold | 0 – 0.5 | 0.04 | below this the change is noise |
+| 1 | Gain | 1 – 10 | 3 | |
+| 2 | Softness | 0 – 8 px | 1 | 9-tap blur of the difference *before* the threshold |
+| 3 | Decay (unit) | 0 – 8 | 0.5 | time to fall to 1 %; 0 = no trail; label follows Unit |
+| 4 | Unit | Frames / Seconds / Beats | Seconds | Delayer's order; Beats = Arena's BPM via `SetBeatInfo` |
+| 5 | Output | Clip / Difference / Mask | Clip | |
+| 6 | Mix | 0 – 100 % | 100 | |
+
+Ranged params use `AddRangedParam` and speak **real units** (see the Advanced
+Output plugins' root CLAUDE.md for the bug that rule came from).
+
+## Decisions and traps
+
+- **Decay is "time to 1 %"**, computed on the CPU as `0.01 ^ (dt / decay)` per
+  frame, so the trail is the same length in time at any frame rate (tested at
+  24/30/60/144). Frames ignore `dt`.
+- **The trail buffer is RGBA16F.** In 8 bits `x * 0.97` rounds back to `x`
+  near the bottom and the trail never reaches black.
+- **Sample coordinates are clamped to the picture** in `difference_accum.frag`.
+  Arena's input is a padded hardware texture: a Softness tap past the edge read
+  the padding there while our own previous-frame buffer clamped to its last
+  row, so every edge of the frame "moved" forever. The offscreen test caught
+  it; a full-texture test input would not have.
+- **A gap > 0.5 s resets** (layer stopped, column switched): the stale previous
+  frame would otherwise flash the whole picture as movement. A resize resets
+  too. A single frame step is capped at 0.25 s.
+- **Clip keeps the input's alpha**: still parts become opaque black, not
+  transparent, as asked ("mirni deli zbledijo v črno").
+- Our passes render into our own FBO with blending off; `OffscreenTarget`
+  restores the host FBO (`ScopedFBOBinding RB_REVERT`), viewport and blend
+  state before the output pass. The test checks the host FBO and viewport
+  after every frame.
+
+## Verifying without Resolume
+
+`tools/run_tests.sh` builds `tools/test_difference.cpp` against the real
+`DifferencePlugin` and its real shaders in an offscreen CGL 4.1 context: a host
+FBO bound, a 160×90 picture in a padded 256×128 texture, time driven by hand
+through `SetClockForTests`. 70 checks: DiffMath, a still frame is black, a moved
+square lights, decay at 0.25/0.5 s, 30 fps = 60 fps in time, Beats at 60 BPM,
+Threshold, Softness kills a one-pixel speck but keeps a moving square, the
+Difference colours, Mix 0 is bit-exact, the gap reset, host state. PNG
+snapshots go to `build/tests/`.
+
+## Overlap with Arena
+
+None found. Arena's **Difference** is a *blend mode* between two layers, not a
+comparison with the previous frame; its feedback-style effects keep
+everything rather than only what moved.
+
+## Performance
+
+Two passes per frame (since the 2026-12-02 review; it was three):
+
+1. **Trail pass** into our own FBO, with two outputs (MRT): the new trail
+   (RGBA16F) and this frame kept as next frame's "previous" (RGBA8). Both are
+   ping-ponged, so nothing is read and written at once. The separate copy pass
+   this replaced was a whole extra full-frame read and write.
+2. **Output pass** into the host's FBO.
+
+Also from the review: uniform locations are cached at `InitGL` (the SDK's
+`Set( name )` calls `glGetUniformLocation` on every call), and **Mix 0 skips
+the trail pass entirely** — only the output pass runs, as a copy, and the
+history is marked stale so the trail restarts clean when Mix comes back.
+
+`tools/run_tests.sh` ends with a GL_TIME_ELAPSED bench. Measured with Arena
+open on the same GPU, so absolute numbers move ±30 % between runs; the ratio
+to the one-pass Mix 0 baseline is the stable figure:
+
+| 1920×1080 | GPU ms |
+|---|---|
+| Mix 0 (one copy pass — the floor) | ~0.48 |
+| defaults (Softness 1) | ~1.15 (≈ 2.4× the floor) |
+| Softness 0 / 8 | within noise of the default |
+
+**Not optimised, deliberately:** the trail at full resolution. Half resolution
+would halve the trail pass but soften the motion mask's edges, which is the
+whole picture in Mask/Difference output. Softness taps cost nothing measurable
+(the pass is bandwidth-bound, not ALU-bound).

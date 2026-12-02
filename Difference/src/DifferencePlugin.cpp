@@ -1,0 +1,505 @@
+#include "DifferencePlugin.h"
+#include "DiffMath.h"
+
+#include <ffglex/FFGLScopedFBOBinding.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+using namespace ffglex;
+
+namespace
+{
+// Panel order = index order (root CLAUDE.md of the slice plugins: "append,
+// don't insert"). This list is append-only from its first release.
+constexpr unsigned int PT_THRESHOLD = 0;
+constexpr unsigned int PT_GAIN      = 1;
+constexpr unsigned int PT_SOFTNESS  = 2;
+constexpr unsigned int PT_DECAY     = 3;
+constexpr unsigned int PT_UNIT      = 4;
+constexpr unsigned int PT_OUTPUT    = 5;
+constexpr unsigned int PT_MIX       = 6;
+
+// Ranges are what a show actually uses, because a Resolume slider is dragged,
+// not typed: a wider range only buys a coarser mouse.
+constexpr float kThresholdMin = 0.0f;// fraction of full scale; video noise and
+constexpr float kThresholdMax = 0.5f;// compression shimmer sit around 0.02-0.06
+constexpr float kGainMin      = 1.0f;
+constexpr float kGainMax      = 10.0f;
+constexpr float kSoftnessMin  = 0.0f;// px of blur on the difference, before the threshold
+constexpr float kSoftnessMax  = 8.0f;
+constexpr float kDecayMin     = 0.0f;// 0 = only this frame's movement
+constexpr float kDecayMax     = 8.0f;
+constexpr float kMixMin       = 0.0f;
+constexpr float kMixMax       = 100.0f;
+
+std::string LoadShaderFile( const char* filename )
+{
+	std::ostringstream path;
+	path << DIFFERENCE_SHADER_DIR << "/" << filename;
+	std::ifstream      file( path.str() );
+	std::ostringstream contents;
+	contents << file.rdbuf();
+	return contents.str();
+}
+
+const char kGLSLVersion[] = "#version 410 core\n";
+
+int RoundToInt( float value )
+{
+	return static_cast< int >( std::lround( value ) );
+}
+
+GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum type )
+{
+	GLuint texture = 0;
+	glGenTextures( 1, &texture );
+	Scoped2DTextureBinding binding( texture );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+	glTexImage2D( GL_TEXTURE_2D, 0, internalFormat, width, height, 0, GL_RGBA, type, nullptr );
+	return texture;
+}
+
+// Renders into one or two of our own textures: our FBO, our viewport, no
+// blending. The host's FBO (ScopedFBOBinding RB_REVERT), viewport and blend
+// state come back when it goes out of scope, so the output pass draws exactly
+// where the host expects. glDrawBuffers is per-FBO state, so setting it on our
+// own FBO touches nothing of the host's.
+class OffscreenTarget
+{
+public:
+	OffscreenTarget( GLuint fbo, GLuint texture, int width, int height, GLuint second = 0 ) :
+		fboScope( fbo, ScopedFBOBinding::RB_REVERT ),
+		hasSecond( second != 0 )
+	{
+		glGetIntegerv( GL_VIEWPORT, savedViewport );
+		blendWasOn = glIsEnabled( GL_BLEND );
+		if( blendWasOn )
+			glDisable( GL_BLEND );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0 );
+		if( hasSecond )
+		{
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, second, 0 );
+			const GLenum both[ 2 ] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+			glDrawBuffers( 2, both );
+		}
+		glViewport( 0, 0, width, height );
+	}
+	~OffscreenTarget()
+	{
+		if( hasSecond )
+		{
+			const GLenum first = GL_COLOR_ATTACHMENT0;
+			glDrawBuffers( 1, &first );
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0 );
+		}
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+		fboScope.EndScope();
+		glViewport( savedViewport[ 0 ], savedViewport[ 1 ], savedViewport[ 2 ], savedViewport[ 3 ] );
+		if( blendWasOn )
+			glEnable( GL_BLEND );
+	}
+
+private:
+	ScopedFBOBinding fboScope;
+	bool             hasSecond;
+	GLint            savedViewport[ 4 ] = { 0, 0, 0, 0 };
+	GLboolean        blendWasOn         = GL_FALSE;
+};
+
+}// namespace
+
+static CFFGLPluginInfo PluginInfo(
+	PluginFactory< DifferencePlugin >,
+	"P6DF",                                         // Plugin unique ID (max 4 chars) -- never change it
+	"Planet 6 Diff",                                // Plugin name (max 16 chars)
+	2,                                              // API major version
+	1,                                              // API minor version
+	1,                                              // Plugin major version
+	0,                                              // Plugin minor version
+	FF_EFFECT,                                      // Plugin type
+	"Only what moves shows; still parts fade to black",// Description
+	"Planet 6 -- github.com/planet-6"               // About
+);
+
+// A ranged parameter speaks REAL units in both directions (root CLAUDE.md of
+// the Advanced Output plugins: "SetParamRange means the parameter speaks REAL
+// units"). SetParamInfo clamps a FF_TYPE_STANDARD default into 0..1, so a
+// default outside that window is written back afterwards -- the SDK's own
+// workaround for its own clamp.
+void DifferencePlugin::AddRangedParam( unsigned int index, const char* name, float defaultValue, float lo, float hi )
+{
+	SetParamInfo( index, name, FF_TYPE_STANDARD, defaultValue );
+	if( defaultValue < 0.0f || defaultValue > 1.0f )
+	{
+		ParamInfo* info = FindParamInfo( index );
+		if( info != nullptr )
+			info->defaultFloatVal = defaultValue;
+	}
+	SetParamRange( index, lo, hi );
+}
+
+DifferencePlugin::DifferencePlugin()
+{
+	SetMinInputs( 1 );
+	SetMaxInputs( 1 );
+
+	AddRangedParam( PT_THRESHOLD, "Threshold", threshold, kThresholdMin, kThresholdMax );
+	AddRangedParam( PT_GAIN, "Gain", gain, kGainMin, kGainMax );
+	AddRangedParam( PT_SOFTNESS, "Softness", softness, kSoftnessMin, kSoftnessMax );
+	AddRangedParam( PT_DECAY, "Decay", decay, kDecayMin, kDecayMax );
+
+	SetParamInfo( PT_UNIT, "Unit", FF_TYPE_OPTION, static_cast< float >( unitIndex ) );
+	SetParamElements( PT_UNIT, { "Frames", "Seconds", "Beats" }, { 0.0f, 1.0f, 2.0f }, false );
+
+	SetParamInfo( PT_OUTPUT, "Output", FF_TYPE_OPTION, static_cast< float >( output ) );
+	SetParamElements( PT_OUTPUT, { "Clip", "Difference", "Mask" }, { 0.0f, 1.0f, 2.0f }, false );
+
+	AddRangedParam( PT_MIX, "Mix", mix, kMixMin, kMixMax );
+
+	UpdateDecayDisplayName();
+
+	static int nextInstanceId = 1;
+	instanceId                = nextInstanceId++;
+	char buf[ 96 ];
+	std::snprintf( buf, sizeof( buf ), "Difference: created instance #%d", instanceId );
+	FFGLLog::LogToHost( buf );
+}
+
+DifferencePlugin::~DifferencePlugin()
+{
+	char buf[ 96 ];
+	std::snprintf( buf, sizeof( buf ), "Difference: destroyed instance #%d", instanceId );
+	FFGLLog::LogToHost( buf );
+}
+
+void DifferencePlugin::SetClockForTests( std::function< double() > clock )
+{
+	testClock = std::move( clock );
+}
+
+double DifferencePlugin::NowSeconds() const
+{
+	if( testClock )
+		return testClock();
+	static const auto origin = std::chrono::steady_clock::now();
+	return std::chrono::duration< double >( std::chrono::steady_clock::now() - origin ).count();
+}
+
+// The label says what the number means, like Delayer's "Delay (beats)".
+// SetParamDisplayName only flags a pending host event, so it is safe from a
+// setter on the host's input thread.
+void DifferencePlugin::UpdateDecayDisplayName()
+{
+	SetParamDisplayName( PT_DECAY, std::string( "Decay (" ) + diffmath::UnitLabel( diffmath::UnitFromIndex( unitIndex ) ) + ")", true );
+}
+
+FFResult DifferencePlugin::InitGL( const FFGLViewportStruct* vp )
+{
+	const std::string vert = kGLSLVersion + LoadShaderFile( "difference.vert" );
+	const std::string accumFrag  = kGLSLVersion + LoadShaderFile( "difference_accum.frag" );
+	const std::string copyFrag   = kGLSLVersion + LoadShaderFile( "difference_copy.frag" );
+	const std::string outputFrag = kGLSLVersion + LoadShaderFile( "difference_output.frag" );
+
+	{
+		char buf[ 256 ];
+		std::snprintf( buf, sizeof( buf ), "Difference: InitGL -- vert %zu, accum %zu, copy %zu, output %zu bytes, viewport %ux%u",
+		               vert.size(), accumFrag.size(), copyFrag.size(), outputFrag.size(),
+		               vp ? vp->width : 0u, vp ? vp->height : 0u );
+		FFGLLog::LogToHost( buf );
+	}
+
+	if( !accumShader.Compile( vert.c_str(), accumFrag.c_str() ) ||
+	    !copyShader.Compile( vert.c_str(), copyFrag.c_str() ) ||
+	    !outputShader.Compile( vert.c_str(), outputFrag.c_str() ) )
+	{
+		FFGLLog::LogToHost( "Difference: InitGL FAILED -- shader compile/link" );
+		DeInitGL();
+		return FF_FAIL;
+	}
+	if( !quad.Initialise() )
+	{
+		FFGLLog::LogToHost( "Difference: InitGL FAILED -- screen quad init" );
+		DeInitGL();
+		return FF_FAIL;
+	}
+	glGenFramebuffers( 1, &fbo );
+
+	// Constant uniforms (sampler units) are set once; the rest only have their
+	// locations cached. ScopedShaderBinding because glUniform needs the program bound.
+	{
+		ScopedShaderBinding bind( accumShader.GetGLID() );
+		accumShader.Set( "InputTexture", 0 );
+		accumShader.Set( "PreviousTexture", 1 );
+		accumShader.Set( "TrailTexture", 2 );
+		accumLoc.maxUV     = accumShader.FindUniform( "MaxUV" );
+		accumLoc.texelSize = accumShader.FindUniform( "TexelSize" );
+		accumLoc.threshold = accumShader.FindUniform( "Threshold" );
+		accumLoc.gain      = accumShader.FindUniform( "Gain" );
+		accumLoc.softness  = accumShader.FindUniform( "Softness" );
+		accumLoc.keep      = accumShader.FindUniform( "Keep" );
+	}
+	{
+		ScopedShaderBinding bind( outputShader.GetGLID() );
+		outputShader.Set( "InputTexture", 0 );
+		outputShader.Set( "TrailTexture", 1 );
+		outputLoc.maxUV      = outputShader.FindUniform( "MaxUV" );
+		outputLoc.outputMode = outputShader.FindUniform( "OutputMode" );
+		outputLoc.mix        = outputShader.FindUniform( "Mix" );
+	}
+
+	FFGLLog::LogToHost( "Difference: InitGL OK" );
+	return CFFGLPlugin::InitGL( vp );
+}
+
+bool DifferencePlugin::EnsureBuffers( int width, int height )
+{
+	if( width == bufferWidth && height == bufferHeight && previous[ 0 ] != 0 )
+		return true;
+
+	ReleaseBuffers();
+	if( width <= 0 || height <= 0 )
+		return false;
+
+	previous[ 0 ] = MakeTexture( width, height, GL_RGBA8, GL_UNSIGNED_BYTE );
+	previous[ 1 ] = MakeTexture( width, height, GL_RGBA8, GL_UNSIGNED_BYTE );
+	trail[ 0 ]  = MakeTexture( width, height, GL_RGBA16F, GL_HALF_FLOAT );
+	trail[ 1 ]  = MakeTexture( width, height, GL_RGBA16F, GL_HALF_FLOAT );
+	bufferWidth  = width;
+	bufferHeight = height;
+	needReset    = true;
+
+	char buf[ 128 ];
+	std::snprintf( buf, sizeof( buf ), "Difference: buffers %dx%d", width, height );
+	FFGLLog::LogToHost( buf );
+	return true;
+}
+
+void DifferencePlugin::ReleaseBuffers()
+{
+	glDeleteTextures( 2, previous );
+	glDeleteTextures( 2, trail );
+	previous[ 0 ] = 0;
+	previous[ 1 ] = 0;
+	trail[ 0 ]   = 0;
+	trail[ 1 ]   = 0;
+	bufferWidth  = 0;
+	bufferHeight = 0;
+}
+
+void DifferencePlugin::ClearTrails()
+{
+	GLfloat savedClear[ 4 ] = { 0, 0, 0, 0 };
+	glGetFloatv( GL_COLOR_CLEAR_VALUE, savedClear );
+	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	for( GLuint texture : trail )
+	{
+		OffscreenTarget target( fbo, texture, bufferWidth, bufferHeight );
+		glClear( GL_COLOR_BUFFER_BIT );
+	}
+	glClearColor( savedClear[ 0 ], savedClear[ 1 ], savedClear[ 2 ], savedClear[ 3 ] );
+}
+
+FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
+{
+	if( !loggedProcessEntry )
+	{
+		loggedProcessEntry = true;
+		char buf[ 256 ];
+		std::snprintf( buf, sizeof( buf ), "Difference: ProcessOpenGL entered -- numInputTextures %d, viewport %ux%u",
+		               pGL ? static_cast< int >( pGL->numInputTextures ) : -1,
+		               currentViewport.width, currentViewport.height );
+		FFGLLog::LogToHost( buf );
+	}
+
+	if( pGL->numInputTextures < 1 || pGL->inputTextures[ 0 ] == nullptr )
+		return FF_FAIL;
+
+	const FFGLTextureStruct& input = *pGL->inputTextures[ 0 ];
+	const FFGLTexCoords      maxUV = GetMaxGLTexCoords( input );
+	const int                width  = static_cast< int >( input.Width );
+	const int                height = static_cast< int >( input.Height );
+	if( !EnsureBuffers( width, height ) )
+		return FF_FAIL;
+
+	// ---- Time ----
+	const double now = NowSeconds();
+	if( diffmath::ShouldReset( lastSeconds, now ) )
+		needReset = true;
+	const double frameSeconds = diffmath::ClampFrameSeconds( lastSeconds, now );
+	lastSeconds               = now;
+	const double keep         = diffmath::DecayFactor( decay, diffmath::UnitFromIndex( unitIndex ), frameSeconds, bpm );
+
+	// ---- Mix 0: the output is the input, so do none of the work ----
+	// Only the output pass runs (with Mix 0 it is a straight copy). The history
+	// is marked stale, so when Mix comes back up the trail starts clean instead
+	// of differencing against a frame from whenever Mix went to 0.
+	const bool bypass = mix <= 0.0f;
+	if( bypass )
+		needReset = true;
+
+	// ---- After a gap or a resize: this frame becomes "previous", no trail ----
+	if( needReset && !bypass )
+	{
+		needReset = false;
+		ClearTrails();
+		OffscreenTarget         target( fbo, previous[ current ], bufferWidth, bufferHeight );
+		ScopedShaderBinding     shaderBinding( copyShader.GetGLID() );
+		ScopedSamplerActivation activateSampler( 0 );
+		Scoped2DTextureBinding  textureBinding( input.Handle );
+		copyShader.Set( "InputTexture", 0 );
+		copyShader.Set( "MaxUV", maxUV.s, maxUV.t );
+		quad.Draw();
+	}
+
+	// ---- 1. Difference against the previous frame, folded into the trail ----
+	// One pass, two outputs: the new trail, and this frame copied as the next
+	// frame's "previous". Both are ping-ponged, so nothing is read and written
+	// at once. This used to be a separate copy pass -- a whole extra full-frame
+	// read and write for nothing.
+	const int next = 1 - current;
+	if( !bypass )
+	{
+		OffscreenTarget     target( fbo, trail[ next ], bufferWidth, bufferHeight, previous[ next ] );
+		ScopedShaderBinding shaderBinding( accumShader.GetGLID() );
+
+		ScopedSamplerActivation activate0( 0 );
+		Scoped2DTextureBinding  bind0( input.Handle );
+		ScopedSamplerActivation activate1( 1 );
+		Scoped2DTextureBinding  bind1( previous[ current ] );
+		ScopedSamplerActivation activate2( 2 );
+		Scoped2DTextureBinding  bind2( trail[ current ] );
+
+		glUniform2f( accumLoc.maxUV, maxUV.s, maxUV.t );
+		glUniform2f( accumLoc.texelSize, 1.0f / static_cast< float >( bufferWidth ), 1.0f / static_cast< float >( bufferHeight ) );
+		glUniform1f( accumLoc.threshold, threshold );
+		glUniform1f( accumLoc.gain, gain );
+		glUniform1f( accumLoc.softness, softness );
+		glUniform1f( accumLoc.keep, static_cast< float >( keep ) );
+		quad.Draw();
+		current = next;
+	}
+
+	// ---- 2. Output, into whatever the host has bound ----
+	{
+		ScopedShaderBinding shaderBinding( outputShader.GetGLID() );
+
+		ScopedSamplerActivation activate0( 0 );
+		Scoped2DTextureBinding  bind0( input.Handle );
+		ScopedSamplerActivation activate1( 1 );
+		Scoped2DTextureBinding  bind1( trail[ current ] );
+
+		glUniform2f( outputLoc.maxUV, maxUV.s, maxUV.t );
+		glUniform1i( outputLoc.outputMode, output );
+		glUniform1f( outputLoc.mix, mix / 100.0f );
+		quad.Draw();
+	}
+
+	if( !loggedFirstRender )
+	{
+		loggedFirstRender = true;
+		char buf[ 320 ];
+		std::snprintf( buf, sizeof( buf ),
+		               "Difference: first render -- tex %ux%u (hw %ux%u) | threshold %.3f gain %.2f softness %.1f decay %.2f %s (keep %.4f, bpm %.1f) output %d mix %.0f",
+		               input.Width, input.Height, input.HardwareWidth, input.HardwareHeight,
+		               threshold, gain, softness, decay, diffmath::UnitLabel( diffmath::UnitFromIndex( unitIndex ) ),
+		               keep, diffmath::SanitizeBpm( bpm ), output, mix );
+		FFGLLog::LogToHost( buf );
+	}
+
+	return FF_SUCCESS;
+}
+
+FFResult DifferencePlugin::DeInitGL()
+{
+	ReleaseBuffers();
+	if( fbo != 0 )
+		glDeleteFramebuffers( 1, &fbo );
+	fbo = 0;
+	accumShader.FreeGLResources();
+	copyShader.FreeGLResources();
+	outputShader.FreeGLResources();
+	quad.Release();
+	needReset   = true;
+	lastSeconds = -1.0;
+	return FF_SUCCESS;
+}
+
+FFResult DifferencePlugin::SetFloatParameter( unsigned int dwIndex, float value )
+{
+	// Real units in, already inside the declared range; clamped anyway because
+	// MIDI/OSC and old compositions are not trusted.
+	switch( dwIndex )
+	{
+	case PT_THRESHOLD:
+		threshold = std::min( std::max( value, kThresholdMin ), kThresholdMax );
+		break;
+	case PT_GAIN:
+		gain = std::min( std::max( value, kGainMin ), kGainMax );
+		break;
+	case PT_SOFTNESS:
+		softness = std::min( std::max( value, kSoftnessMin ), kSoftnessMax );
+		break;
+	case PT_DECAY:
+		decay = std::min( std::max( value, kDecayMin ), kDecayMax );
+		break;
+	case PT_UNIT:
+		unitIndex = std::min( std::max( RoundToInt( value ), 0 ), 2 );
+		UpdateDecayDisplayName();
+		break;
+	case PT_OUTPUT:
+		output = std::min( std::max( RoundToInt( value ), 0 ), 2 );
+		break;
+	case PT_MIX:
+		mix = std::min( std::max( value, kMixMin ), kMixMax );
+		break;
+	default:
+	{
+		// Never FF_FAIL: the SDK deletes the instance before InitGL on any
+		// failing setter, silently.
+		char buf[ 128 ];
+		std::snprintf( buf, sizeof( buf ), "Difference: ignoring unknown float param index %u", dwIndex );
+		FFGLLog::LogToHost( buf );
+		break;
+	}
+	}
+	return FF_SUCCESS;
+}
+
+FFResult DifferencePlugin::SetTextParameter( unsigned int index, const char* /*value*/ )
+{
+	char buf[ 128 ];
+	std::snprintf( buf, sizeof( buf ), "Difference: ignoring unknown text param index %u", index );
+	FFGLLog::LogToHost( buf );
+	return FF_SUCCESS;
+}
+
+float DifferencePlugin::GetFloatParameter( unsigned int index )
+{
+	switch( index )
+	{
+	case PT_THRESHOLD:
+		return threshold;
+	case PT_GAIN:
+		return gain;
+	case PT_SOFTNESS:
+		return softness;
+	case PT_DECAY:
+		return decay;
+	case PT_UNIT:
+		return static_cast< float >( unitIndex );
+	case PT_OUTPUT:
+		return static_cast< float >( output );
+	case PT_MIX:
+		return mix;
+	}
+	return 0.0f;
+}
