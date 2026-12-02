@@ -1,0 +1,115 @@
+# P6 Overlay effects for Resolume Arena (macOS FFGL)
+
+Effects you put on any clip, layer, group or composition in Arena, like a
+built-in effect: no camera, no depth sensor, no app, no Advanced Output. Each
+works on the picture under it. Specified in
+`~/Documents/Planet 6 Resolume Apps/plans/PLUGINS.md` → "P6 Overlay pack";
+shared rules in `P6-CONTRACT.md` next to it.
+
+This repo is separate from the Advanced Output plugins
+(`~/Documents/resolume_sequance_plugins`, GitHub
+`planet-6/advanced-output-plugins`) because none of these read slices. Its
+`CLAUDE.md` is still the reference for the FFGL rules below — most of them
+were learned there the hard way.
+
+## Layout: one standalone CMake project per effect
+
+| Folder | Arena name | ID | Tests | GPU at 1080p, defaults (M3 Pro, after the 2026-12-02 review) |
+|---|---|---|---|---|
+| `Difference/` | Planet 6 Diff | `P6DF` | 70 | ~2.4× a plain copy pass (2 passes) |
+| `Film/` | Planet 6 Film | `P6FM` | 162 | ~0.8 ms (was 1.2–1.4) |
+| `Displace/` | Planet 6 Liquid | `P6DP` | 146 | ~0.3 ms; heavy Smear ~0.9 |
+| `SlitScan/` | Planet 6 Slit | `P6SS` | 218 | ~0.5 ms, 303 MB VRAM |
+| `LumaHeat/` | Planet 6 Heat | `P6LH` | 232 | ~0.3 ms |
+| `Painting/` | Planet 6 Paint | `P6PT` | 174 | ~0.8 ms at Quarter (was 2.5 at Half); Full ~3.5 |
+| `LumaLines/` | Planet 6 Lines | `P6LL` | 221 | ~1.0 ms (was 2.8); 480 lines ~2.4 |
+
+Display names were "P6 …" until 2026-12-02 and became "Planet 6 …" at the
+user's request, shortened to fit FFGL's 16 characters (the Outliner →
+"Planet 6 Outline" precedent). IDs did not change.
+
+**The performance review (2026-12-02) found the same host-side costs in every
+effect** — check any new one for them first: the SDK's `FFGLShader::Set( name )`
+calls `glGetUniformLocation` on every call (cache locations at `InitGL`); one
+shared FBO re-attached per pass (give each target its own FBO); host FBO /
+viewport / blend saved and restored around every pass instead of once per
+frame; no Mix 0 early-out; and **unused samplers bound to texture 0**, which
+makes Apple's GL log "unloadable texture" and fall back to a slower path (bind
+a real stand-in). Painting additionally rebuilt a full RGBA16F mip chain every
+frame (0.3–0.8 ms). GPU timings on this machine are only comparable when
+measured against a baseline in the same run: Arena and other processes share
+the GPU, and single medians moved ±50 % or more.
+
+All seven were built on 2026-12-02 and verified offscreen only; **none has been
+loaded in Arena yet**. Each folder's `CLAUDE.md` has a "what to test in Arena"
+list and the overlap with Arena's built-ins (Arena has its own Heat,
+Kuwahara, Bloom and Displace effects and a SlitScanner; the reasons these
+exist anyway are recorded there).
+
+**Licence: GPL-3.0** (decided by the user, 2026-12-02), because `LumaHeat`'s
+Ironbow / Rainbow / Rainbow HC / Glowbow palettes come from the R package
+Thermimage, which is GPL-3.0. Anything copied in from elsewhere must be
+GPL-3-compatible. GitHub: `planet-6/overlay-plugins` (public).
+
+Each folder has its own `project()`, `build/`, `install_dev` target, sources,
+shaders and test suite, and **its own copies** of anything shared-shaped
+(the offscreen test harness, the `OffscreenTarget` helper, the BPM/units
+maths). That is deliberate, the same independence rule as the Advanced Output
+repo: editing one effect can never break another loaded in the same Arena.
+Only tooling is shared, reached through `REPO_ROOT = ..`:
+
+- `vendor/ffgl/` — Resolume's FFGL 2.x SDK (submodule, pinned to the same
+  commit as the other Planet 6 repos)
+- `cmake/Info.plist.in`, `scripts/install_dev.sh` — copies of the Advanced
+  Output repo's
+
+Clone with `--recurse-submodules`. Build one effect:
+
+```sh
+cmake -S Difference -B Difference/build
+cmake --build Difference/build --target install_dev
+Difference/tools/run_tests.sh
+```
+
+`Difference/` was built first and is the template: its `CLAUDE.md`,
+`src/DifferencePlugin.cpp` and `tools/test_difference.cpp` show every pattern
+below in working form.
+
+## Rules every effect here follows
+
+- **IDs are permanent.** Arena stores a plugin by its 4-char ID, never its
+  name. All use a `P6` prefix; the list is in the table above. Names are
+  "P6 …" and must fit FFGL's 16 characters.
+- **Ranged parameters speak real units** (`AddRangedParam`: `FF_TYPE_STANDARD`
+  + the default-clamp workaround + `SetParamRange`). No normalise/denormalise
+  pairs — that bug hid behind the defaults in five plugins.
+- **Counts are sliders** (`FF_TYPE_STANDARD`, rounded where used), never
+  `FF_TYPE_INTEGER` (Arena draws an un-draggable stepper).
+- **Panel order = index; lists are append-only** from first release. No
+  `SetParamGroup` (Arena renders groups collapsed).
+- **Ranges are what a show uses**, defaults look good the moment the effect is
+  added. A slider is dragged, so a wider range is a coarser mouse.
+- **Time parameters** offer `Unit` = Frames / Seconds / Beats (that order,
+  Seconds default), relabel the slider ("Decay (beats)"), take BPM from the
+  SDK's `bpm` (`SetBeatInfo`) through a sanitiser, and are frame-rate
+  independent.
+- **A declared default is part of every saved show** (Arena only stores values
+  that differ from it). Changing one later silently changes old compositions.
+- **Setters never return `FF_FAIL`** (the SDK deletes the instance before
+  `InitGL`, silently) and run on another thread: anything that reallocates is
+  done on the render thread or under a recursive mutex.
+- **Input is premultiplied and padded**: sample through `MaxUV`, clamp every
+  tap to the picture (Difference's edge trap), keep alpha.
+- **Feedback buffers are RGBA16F**; host FBO, viewport, blend (and any other
+  GL state) are restored before the output pass.
+- **Shaders load from disk at `InitGL`**: after a shader edit the effect has to
+  be removed and re-added in Arena (or Arena restarted).
+- **Verify offscreen before Arena**: every effect's `tools/run_tests.sh` drives
+  the real plugin class and shaders in a CGL context with a padded input and a
+  bound host FBO, and writes PNG snapshots to `build/tests/`.
+
+## Working norms
+
+The user (Gregor) writes Slovene; answer in Slovene, code and docs in English.
+The user tests in Arena and reports back; what they see is ground truth,
+what they think caused it is a hypothesis. Commit only when asked, pathspec-limited.

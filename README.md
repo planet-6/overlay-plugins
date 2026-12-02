@@ -1,0 +1,213 @@
+# Planet 6 Overlay effects
+
+Seven FFGL 2.x video effects for **Resolume Arena on macOS** that you put on
+any clip, layer, group or the composition, like a built-in effect. No camera,
+no depth sensor, no companion app and no Advanced Output: each one works on the
+picture under it.
+
+| Effect (name in Arena) | ID | What it does |
+|---|---|---|
+| **Planet 6 Diff** | `P6DF` | Only what moves in the clip shows; still parts fade to black. |
+| **Planet 6 Film** | `P6FM` | Film grain, glow, halation (the red-orange fringe around highlights) and short light trails. |
+| **Planet 6 Liquid** | `P6DP` | The picture flows like liquid, pushed by animated curl noise or by its own brightness, with an optional ink-in-water smear. |
+| **Planet 6 Slit** | `P6SS` | Every row (or column, ring, angle or brightness level) comes from a different moment in time. |
+| **Planet 6 Heat** | `P6LH` | Thermal-camera colouring: a gradient map by brightness, with real FLIR palettes, optional heat from movement. |
+| **Planet 6 Paint** | `P6PT` | A live oil painting: anisotropic Kuwahara strokes that follow the edges, brush and canvas texture. |
+| **Planet 6 Lines** | `P6LL` | Rutt-Etra: the picture as horizontal scan lines lifted into 3D by brightness. |
+
+Resolume stores an effect in a composition by its 4-character ID, never its
+name, so the IDs above never change.
+
+## Requirements
+
+- **macOS**, **Xcode Command Line Tools** (`xcode-select --install`),
+  **CMake 3.21+** (`brew install cmake`)
+- **Resolume Arena** (or Avenue)
+
+## Building
+
+Clone with submodules (the FFGL SDK comes in that way):
+
+```sh
+git clone --recurse-submodules https://github.com/planet-6/overlay-plugins.git
+cd overlay-plugins
+```
+
+Each effect is an independent CMake project with its own `build/` and
+`install_dev` target. One effect:
+
+```sh
+cmake -S Difference -B Difference/build
+cmake --build Difference/build --target install_dev
+```
+
+All seven:
+
+```sh
+for p in Difference Film Displace SlitScan LumaHeat Painting LumaLines; do
+    cmake -S "$p" -B "$p/build"
+    cmake --build "$p/build" --target install_dev
+done
+```
+
+Builds are Release (`-O3`) unless you pass `-DCMAKE_BUILD_TYPE=Debug`.
+`install_dev` **symlinks** the bundle into `~/Documents/Resolume/Extra Effects/`,
+so a rebuild is live without reinstalling. In Arena: *Preferences → Video →
+rescan effects*, or restart Arena.
+
+Shaders are read **from disk when an effect instance loads**. After editing a
+`.frag`, remove and re-add the effect (or restart Arena); no rebuild needed.
+
+Every effect has an offscreen test suite that runs the real plugin and its
+shaders with no Resolume and no window, and writes PNG snapshots to
+`<Effect>/build/tests/`:
+
+```sh
+Difference/tools/run_tests.sh
+```
+
+## Using the effects
+
+Everything below is in the effect's own panel, top to bottom. Ranged values are
+in real units: the number on the slider is the number the effect uses.
+
+**Time controls** (Decay, Trails, Delay, Period, Smear, Heat Decay) come with a
+**Unit**: Frames, Seconds (default) or **Beats**, which follow Arena's BPM. The
+slider's label shows the unit, e.g. *Decay (beats)*. Times are the same at any
+frame rate.
+
+**Mix** (0–100 %) is the last control of every effect: 0 gives the untouched
+input back exactly.
+
+### Planet 6 Diff
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Threshold | 0 – 0.5 | 0.04 | Changes smaller than this are noise (compression, grain) and ignored. |
+| Gain | 1 – 10 | 3 | Amplifies the movement so small motion shows. |
+| Softness | 0 – 8 px | 1 | Blurs the difference before the threshold: single-pixel shimmer cancels, real movement stays. |
+| Decay | 0 – 8 | 0.5 s | How long a moved part stays visible (time to fall to 1 %). 0 = only this frame's movement. |
+| Unit | Frames / Seconds / Beats | Seconds | |
+| Output | Clip / Difference / Mask | Clip | Clip: the clip where it moved, black elsewhere. Difference: the coloured difference. Mask: white where it moved. |
+| Mix | 0 – 100 % | 100 | |
+
+### Planet 6 Film
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Grain | 0 – 100 % | 30 | Strongest in the mid-tones; pure black and white stay clean. |
+| Grain Size | 1 – 4 px | 1.5 | |
+| Grain Color | 0 – 100 % | 15 | 0 = monochrome grain, 100 = separate grain per channel. |
+| Threshold | 0 – 1 | 0.65 | What counts as a highlight for Glow, Halation and Trails. |
+| Glow / Glow Size | 0 – 100 % | 30 / 50 | Bloom, screened over the picture. |
+| Halation / Halation Size | 0 – 100 % | 40 / 35 | Red-orange fringe *around* highlights, not on them. |
+| Halation Hue | 0 – 100 % | 35 | 0 = deep red, 100 = orange. |
+| Trails | 0 – 4 | 0.15 s | Afterimage of highlights only; 0 = off. |
+| Unit | Frames / Seconds / Beats | Seconds | |
+| Mix | 0 – 100 % | 100 | |
+
+### Planet 6 Liquid
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Source | Noise / Luma | Noise | Animated flow noise, or the clip's own brightness. |
+| Amount | 0 – 200 px | 24 | How far the picture moves (a soft limit). |
+| Scale | 16 – 1024 px | 320 | Size of one swirl (Noise) / smoothing of the brightness (Luma). |
+| Detail | 1 – 5 | 1.5 | Noise octaves (Noise only). |
+| Angle | 0 – 360° | 90 | 0 = push away from bright, 90 = swirl / slide along outlines, 180 = pull. |
+| Period | 0 – 16 | 4 s | Time for the pattern to change once; 0 = frozen. |
+| Smear | 0 – 8 | 0 | Ink-in-water feedback: time for a smear to fade; 0 = off. |
+| Unit | Frames / Seconds / Beats | Seconds | Applies to Period and Smear. |
+| Drift / Direction | 0 – 2 / 0 – 360° | 0 / 270 | Lets the pattern and smear stream in one direction (270 = down). |
+| Edge | Mirror / Clamp | Mirror | What a lookup past the picture edge shows. |
+| Mix | 0 – 100 % | 100 | |
+
+### Planet 6 Slit
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Delay | 0 – 16 | 1 s | How late the most delayed part plays. 0 = passthrough. |
+| Unit | Frames / Seconds / Beats | Seconds | |
+| Map | Rows / Columns / Radius / Angle / Luma | Rows | What picks each pixel's time. Rows: top live, bottom Delay late. Luma: brightness picks it. |
+| Reverse | on / off | off | Flip the map. |
+| Curve | −1 – 1 | 0 | Bends the ramp; 0 = linear. |
+| Steps | 0 – 32 | 0 | Below 2 = smooth; above = that many hard bands. |
+| Center X / Y | 0 – 100 % | 50 / 50 | Centre for Radius and Angle (Y from the top). |
+| Quality | 10 – 100 % | 75 | Resolution of the stored history; lower = less video memory. |
+| Mix | 0 – 100 % | 100 | |
+
+Right after it starts, the delayed part holds the oldest frame it has until
+enough history exists — a freeze, never a black flash. Stopping the clip for
+more than half a second clears the history.
+
+### Planet 6 Heat
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Palette | Ironbow, Rainbow, Rainbow HC, White Hot, Black Hot, Arctic, Lava, Glowbow, Inferno, Magma | Ironbow | |
+| Low / High | 0 – 1 | 0.05 / 0.95 | Which brightness is "cold" and which "hot". High below Low inverts. |
+| Gamma | 0.25 – 1.75 | 1 | |
+| Blur | 0 – 32 px | 4 | Thermal sensors are soft. |
+| Noise | 0 – 100 % | 10 | Sensor grain. |
+| Motion | 0 – 100 % | 0 | Moving parts get hotter. |
+| Heat Decay | 0 – 8 | 1 s | How long movement stays hot. |
+| Unit | Frames / Seconds / Beats | Seconds | |
+| Mix | 0 – 100 % | 100 | |
+
+Transparent parts of the clip stay transparent.
+
+### Planet 6 Paint
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Radius | 2 – 32 px | 10 | Brush size. |
+| Stretch | 0 – 3 | 1 | How long the strokes are along the edges; 0 = round brush. |
+| Sharpness | 1 – 16 | 8 | |
+| Hardness | 1 – 32 | 8 | |
+| Brush | 0 – 100 % | 40 | Bristle streaks along the strokes. |
+| Canvas | 0 – 100 % | 15 | Canvas weave. |
+| Edges | 0 – 100 % | 30 | Dark accents on edges. |
+| Saturation | 0 – 200 % | 115 | |
+| Quality | Full / Half / Quarter | Quarter | Resolution the painting is computed at. Quarter is the cheap default; Half is a little crisper on outlines; Full costs about 4× Quarter. |
+| Mix | 0 – 100 % | 100 | |
+
+### Planet 6 Lines
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Lines | 8 – 480 | 100 | |
+| Height | 0 – 50 % | 10 | How far white lifts a line, as a share of the frame height. |
+| Thickness | 0.5 – 12 px | 1.5 | |
+| Tilt | 0 – 75° | 30 | 0 = flat, face-on. |
+| Rotate | −60 – 60° | 0 | |
+| Zoom | 50 – 200 % | 100 | |
+| Smoothing | 0 – 32 px | 2 | Brightness averaged along the line. |
+| Invert | on / off | off | Dark lifts instead of bright. |
+| Hidden Lines | Hide / Show | Hide | Hide: ridges hide the lines behind them. Show: every line visible, like the original hardware. |
+| Color | White / Source / Luma / Tint | White | |
+| Tint | colour | phosphor green | Used when Color = Tint. |
+| Glow | 0 – 100 % | 30 | |
+| Background | Black / Clip / Transparent | Black | |
+| Clip Level | 0 – 100 % | 30 | Brightness of the clip when Background = Clip. |
+| Mix | 0 – 100 % | 100 | |
+
+## Repository layout
+
+```
+Difference/ Film/ Displace/ SlitScan/        seven standalone
+LumaHeat/ Painting/ LumaLines/               projects, each
+  src/  shaders/  tools/  CMakeLists.txt  CLAUDE.md
+vendor/ffgl/                                 FFGL SDK (submodule)
+cmake/Info.plist.in   scripts/install_dev.sh shared tooling
+```
+
+Each effect's `CLAUDE.md` holds the reasoning behind it, the traps found on the
+way and how it was verified.
+
+## License
+
+GPL-3.0 — see `LICENSE`. Planet 6 Heat's Ironbow, Rainbow, Rainbow HC and
+Glowbow palettes come from the R package
+[Thermimage](https://github.com/gtatters/Thermimage) (GPL-3.0), which extracted
+them from FLIR camera files; Inferno and Magma are matplotlib's (CC0). The
+FFGL SDK in `vendor/ffgl` is Resolume's, under its own BSD-style licence.
