@@ -170,7 +170,7 @@ private:
 static CFFGLPluginInfo PluginInfo(
 	PluginFactory< SlitScanPlugin >,
 	"P6SS",                                                   // Plugin unique ID (max 4 chars) -- never change it
-	"Planet 6 Slit",                                           // Plugin name (max 16 chars)
+	"P6 Overlay Slit",                                           // Plugin name (max 16 chars)
 	2,                                                        // API major version
 	1,                                                        // API minor version
 	1,                                                        // Plugin major version

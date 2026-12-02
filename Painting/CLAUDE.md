@@ -1,6 +1,6 @@
-# Planet 6 Paint — a live oil painting (macOS FFGL effect)
+# P6 Overlay Paint — a live oil painting (macOS FFGL effect)
 
-Arena name **Planet 6 Paint**, ID **`P6PT`** (never change it: compositions
+Arena name **P6 Overlay Paint**, ID **`P6PT`** (never change it: compositions
 store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
 off disk except its shaders; works on a clip, layer, group or composition.
 

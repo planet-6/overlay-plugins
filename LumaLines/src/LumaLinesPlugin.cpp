@@ -314,7 +314,7 @@ private:
 static CFFGLPluginInfo PluginInfo(
 	PluginFactory< LumaLinesPlugin >,
 	"P6LL",                                             // Plugin unique ID (max 4 chars) -- never change it
-	"Planet 6 Lines",                                    // Plugin name (max 16 chars)
+	"P6 Overlay Lines",                                    // Plugin name (max 16 chars)
 	2,                                                  // API major version
 	1,                                                  // API minor version
 	1,                                                  // Plugin major version

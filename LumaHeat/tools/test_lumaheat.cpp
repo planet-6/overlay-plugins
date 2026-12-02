@@ -1,4 +1,4 @@
-// Tests for Planet 6 Heat, no Resolume and no window:
+// Tests for P6 Overlay Heat, no Resolume and no window:
 //
 //   1. HeatMath, the CPU decisions (palettes, levels, decay per frame, units,
 //      BPM, reset).

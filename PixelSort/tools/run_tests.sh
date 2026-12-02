@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs Planet 6 Sort's tests: SortMath, and the real plugin class
+# Builds and runs P6 Overlay Sort's tests: SortMath, and the real plugin class
 # with its real shaders rendered offscreen in a CGL context -- no Resolume, no
 # window. PNG snapshots land in build/tests/, GPU timings are printed at the
 # end. Usage: tools/run_tests.sh

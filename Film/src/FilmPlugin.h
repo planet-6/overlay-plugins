@@ -6,7 +6,7 @@
 
 class OffscreenPasses;// FilmPlugin.cpp: one scope for a frame's offscreen passes
 
-// Planet 6 Film: an analogue film look -- grain, glow, halation and short light
+// P6 Overlay Film: an analogue film look -- grain, glow, halation and short light
 // trails, each optional and mixable.
 //
 //   Trails    -- highlights leave a short afterimage (a max-blend feedback

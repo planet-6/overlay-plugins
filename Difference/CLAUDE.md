@@ -1,6 +1,6 @@
-# Planet 6 Diff — only what moves shows (macOS FFGL effect)
+# P6 Overlay Diff — only what moves shows (macOS FFGL effect)
 
-Arena name **Planet 6 Diff**, ID **`P6DF`** (never change it: compositions
+Arena name **P6 Overlay Diff**, ID **`P6DF`** (never change it: compositions
 store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
 off disk except its shaders; works on a clip, layer, group or composition.
 

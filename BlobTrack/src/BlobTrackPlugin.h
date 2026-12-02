@@ -7,7 +7,7 @@
 #include <functional>
 #include <vector>
 
-// Planet 6 Blobs: the "blob tracking" overlay of TouchDesigner visuals. Boxes,
+// P6 Overlay Blobs: the "blob tracking" overlay of TouchDesigner visuals. Boxes,
 // corner brackets or circles follow the bright (or moving, or coloured) parts
 // of the clip, thin lines connect them, and small pixel-font labels give each
 // one an ID, its coordinates or its size -- over the clip, a dimmed clip, black

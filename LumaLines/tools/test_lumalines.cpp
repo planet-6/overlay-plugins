@@ -1,4 +1,4 @@
-// Tests for Planet 6 Lines, no Resolume and no window:
+// Tests for P6 Overlay Lines, no Resolume and no window:
 //
 //   1. LineMath, the CPU decisions (row / sample counts, the camera, colour).
 //   2. The REAL LumaLinesPlugin class with its real shaders, run offscreen in

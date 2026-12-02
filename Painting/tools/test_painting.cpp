@@ -1,4 +1,4 @@
-// Tests for Planet 6 Paint, no Resolume and no window:
+// Tests for P6 Overlay Paint, no Resolume and no window:
 //
 //   1. PaintMath, the CPU decisions (work size, tap step, tensor smoothing).
 //   2. The REAL PaintingPlugin class with its real shaders, run offscreen in a

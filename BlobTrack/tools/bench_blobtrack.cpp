@@ -1,4 +1,4 @@
-// What a host pays per frame for Planet 6 Blobs, the way a host pays it:
+// What a host pays per frame for P6 Overlay Blobs, the way a host pays it:
 // frames submitted back to back with the GPU kept busy, one GL_TIME_ELAPSED
 // query per frame, all read after the batch (no frame waits for the previous
 // one). The input cycles through 8 pre-made frames of a moving scene, so the
@@ -229,7 +229,7 @@ int main( int argc, char** argv )
 		return 1;
 	CGLSetCurrentContext( ctx );
 
-	std::printf( "Planet 6 Blobs bench (Release flags, GPU shared: compare against the copy baseline)\n" );
+	std::printf( "P6 Overlay Blobs bench (Release flags, GPU shared: compare against the copy baseline)\n" );
 	if( argc > 1 )
 		for( int i = 1; i < argc; ++i )
 		{

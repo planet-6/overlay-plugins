@@ -1,6 +1,6 @@
-# Planet 6 Points — the clip as a point cloud (macOS FFGL effect)
+# P6 Overlay Point — the clip as a point cloud (macOS FFGL effect)
 
-Arena name **Planet 6 Points**, ID **`P6LP`** (never change it: compositions
+Arena name **P6 Overlay Point**, ID **`P6LP`** (never change it: compositions
 store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
 off disk except its shaders; works on a clip, layer, group or composition.
 
@@ -254,7 +254,7 @@ Arena's own effect browser**:
   **no brightness-driven displacement** (the vertex shader takes its position
   from a vertex buffer and only offsets corners; no texture read), so as far
   as the strings show it is a flat dot grid you can turn, not a relief.
-  Planet 6 Points adds: depth by luma (and Invert), Threshold, Size by
+  P6 Overlay Point adds: depth by luma (and Invert), Threshold, Size by
   Brightness, Jitter, Solid depth-tested dots, auto-orbit in beats, glow.
   **Load Point Grid next to it in Arena** — if Point Grid already has a
   luma/extrude control in its panel, that is the overlap to weigh.

@@ -1,6 +1,6 @@
 #pragma once
 
-// Everything Planet 6 Mosh decides on the CPU, as free functions and one small
+// Everything P6 Overlay Mosh decides on the CPU, as free functions and one small
 // clock with no GL and no plugin state, so tools/test_datamosh.cpp drives the
 // exact code the plugin runs (Delayer's DelayMath pattern, Difference's DiffMath).
 namespace moshmath

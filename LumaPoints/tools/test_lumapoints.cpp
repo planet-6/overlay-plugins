@@ -1,4 +1,4 @@
-// Tests for Planet 6 Points, no Resolume and no window:
+// Tests for P6 Overlay Point, no Resolume and no window:
 //
 //   1. PointMath, the CPU decisions (grid, camera, draw order, colour, the
 //      orbit clock).

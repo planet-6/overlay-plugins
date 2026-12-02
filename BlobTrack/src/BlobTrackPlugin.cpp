@@ -285,7 +285,7 @@ void Bind( int unit, GLuint texture )
 static CFFGLPluginInfo PluginInfo(
 	PluginFactory< BlobTrackPlugin >,
 	"P6BT",                                          // Plugin unique ID (max 4 chars) -- never change it
-	"Planet 6 Blobs",                                // Plugin name (max 16 chars)
+	"P6 Overlay Blobs",                                // Plugin name (max 16 chars)
 	2,                                               // API major version
 	1,                                               // API minor version
 	1,                                               // Plugin major version

@@ -3,7 +3,7 @@
 
 #include <functional>
 
-// Planet 6 Points: the clip as a point cloud in space. A grid of points samples
+// P6 Overlay Point: the clip as a point cloud in space. A grid of points samples
 // the picture; each point comes toward the camera by its brightness, and the
 // camera can orbit the cloud -- the Kinect / LIDAR scan look, or
 // TouchDesigner's "image to point cloud" instancing build, driven by luma

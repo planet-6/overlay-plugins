@@ -1,4 +1,4 @@
-// Tests for Planet 6 Mosh, no Resolume and no window:
+// Tests for P6 Overlay Mosh, no Resolume and no window:
 //
 //   1. MoshMath, the CPU decisions (units, BPM, reset, heal / bloom rates, the
 //      refresh clock with and without Arena's bar phase).

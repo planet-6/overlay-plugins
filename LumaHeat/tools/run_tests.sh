@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs Planet 6 Heat's tests: HeatMath, and the real plugin class
+# Builds and runs P6 Overlay Heat's tests: HeatMath, and the real plugin class
 # with its real shaders rendered offscreen in a CGL context -- no Resolume, no
 # window -- plus a GPU timing at 1920x1080. PNG snapshots land in build/tests/.
 # Usage: tools/run_tests.sh

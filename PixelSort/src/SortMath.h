@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-// Everything Planet 6 Sort decides on the CPU, as free functions with no GL
+// Everything P6 Overlay Sort decides on the CPU, as free functions with no GL
 // and no plugin state, so tools/test_pixelsort.cpp drives the exact code the
 // plugin runs (Difference's DiffMath pattern). The per-line hash and the cell
 // bounds are also written in GLSL (shaders/pixelsort_common.glsl); the two

@@ -1,6 +1,6 @@
 #pragma once
 
-// Everything Planet 6 Points decides on the CPU, as free functions with no GL
+// Everything P6 Overlay Point decides on the CPU, as free functions with no GL
 // and no plugin state, so tools/test_lumapoints.cpp drives the exact code the
 // plugin runs (Difference's DiffMath / LumaLines' LineMath pattern).
 //

@@ -1,6 +1,6 @@
-# Planet 6 Liquid — the picture flows like liquid (macOS FFGL effect)
+# P6 Overlay Fluid — the picture flows like liquid (macOS FFGL effect)
 
-Arena name **Planet 6 Liquid**, ID **`P6DP`** (never change it: compositions
+Arena name **P6 Overlay Fluid**, ID **`P6DP`** (never change it: compositions
 store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
 off disk except its shaders; works on a clip, layer, group or composition.
 
@@ -227,7 +227,7 @@ in `default/Presets/Video Effects`):
 - **Displace** (built-in effect): `uv + luminance × Factor` — every pixel
   moves along *one fixed direction* by its brightness, with Smooth / Invert /
   Threshold and Repeat / Wrap / Black edges. No animation, no gradient, no
-  feedback. Planet 6 Liquid's Luma source uses the *slope* of the brightness
+  feedback. P6 Overlay Fluid's Luma source uses the *slope* of the brightness
   (shapes swell or swirl around themselves) instead.
 - **Displace** (blend mode): the same luminance offset between two layers.
 - **Goo** ("Oozing Goo Effect", Speed / MaxDistortion X/Y/Z / Shade): wobbles
@@ -236,5 +236,5 @@ in `default/Presets/Video Effects`):
 - **Distortion**: brightness-driven horizontal shift.
 - Nothing built in does curl-noise flow or advection feedback ("ink in
   water"); people build that in Wire (Arena's Perlin-noise node, third-party
-  "Displacement Feedback" patches). Planet 6 Liquid is that, as one effect with
+  "Displacement Feedback" patches). P6 Overlay Fluid is that, as one effect with
   pixel-true Amount and BPM time units.

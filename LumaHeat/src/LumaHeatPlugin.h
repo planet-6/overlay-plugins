@@ -5,7 +5,7 @@
 #include <functional>
 #include <mutex>
 
-// Planet 6 Heat: the clip coloured like a thermal (FLIR) camera.
+// P6 Overlay Heat: the clip coloured like a thermal (FLIR) camera.
 //
 // A gradient map by luminance -- TouchDesigner's Lookup TOP + Ramp TOP recipe
 // -- with what makes it read as a thermal camera rather than a colour effect:

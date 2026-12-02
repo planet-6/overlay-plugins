@@ -1,4 +1,4 @@
-// Shared by every Planet 6 Sort fragment shader: prepended after #version at
+// Shared by every P6 Overlay Sort fragment shader: prepended after #version at
 // InitGL. The line hash and the cell bounds are also written in C++
 // (src/SortMath.cpp) and the test checks the two agree.
 //

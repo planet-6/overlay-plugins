@@ -1,4 +1,4 @@
-// Tests for Planet 6 Sort, no Resolume and no window:
+// Tests for P6 Overlay Sort, no Resolume and no window:
 //
 //   1. SortMath, the CPU decisions (units, phases per frame, geometry, cells).
 //   2. The REAL PixelSortPlugin class with its real shaders, run offscreen in a

@@ -1,4 +1,4 @@
-// Tests for Planet 6 Diff, no Resolume and no window:
+// Tests for P6 Overlay Diff, no Resolume and no window:
 //
 //   1. DiffMath, the CPU decisions (decay per frame, units, BPM, reset).
 //   2. The REAL DifferencePlugin class with its real shaders, run offscreen in

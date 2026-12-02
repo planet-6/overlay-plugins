@@ -160,7 +160,7 @@ GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum format, 
 static CFFGLPluginInfo PluginInfo(
 	PluginFactory< PixelSortPlugin >,
 	"P6PS",                                    // Plugin unique ID (max 4 chars) -- never change it
-	"Planet 6 Sort",                           // Plugin name (max 16 chars)
+	"P6 Overlay Sort",                           // Plugin name (max 16 chars)
 	2,                                         // API major version
 	1,                                         // API minor version
 	1,                                         // Plugin major version

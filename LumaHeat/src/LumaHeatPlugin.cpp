@@ -203,7 +203,7 @@ void SetSampler( const ffglex::FFGLShader& shader, const char* name, int unit )
 static CFFGLPluginInfo PluginInfo(
 	PluginFactory< LumaHeatPlugin >,
 	"P6LH",                                     // Plugin unique ID (max 4 chars) -- never change it
-	"Planet 6 Heat",                             // Plugin name (max 16 chars)
+	"P6 Overlay Heat",                             // Plugin name (max 16 chars)
 	2,                                          // API major version
 	1,                                          // API minor version
 	1,                                          // Plugin major version

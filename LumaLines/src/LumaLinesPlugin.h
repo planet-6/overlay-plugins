@@ -1,7 +1,7 @@
 #pragma once
 #include <FFGLSDK.h>
 
-// Planet 6 Lines: the Rutt/Etra scan-processor look. The picture is redrawn as
+// P6 Overlay Lines: the Rutt/Etra scan-processor look. The picture is redrawn as
 // horizontal scan lines, each lifted up by the brightness under it, the whole
 // raster seen tilted back in a slight perspective -- with the far lines hidden
 // behind the near ridges, the way a plotted terrain reads.

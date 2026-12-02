@@ -1,6 +1,6 @@
-# Planet 6 Mosh — the picture melts into its own motion (macOS FFGL effect)
+# P6 Overlay Mosh — the picture melts into its own motion (macOS FFGL effect)
 
-Arena name **Planet 6 Mosh**, ID **`P6DM`** (never change it: compositions
+Arena name **P6 Overlay Mosh**, ID **`P6DM`** (never change it: compositions
 store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
 off disk except its shaders; works on a clip, layer, group or composition.
 Folder, bundle and class are `Datamosh` / `Datamosh.bundle` / `DatamoshPlugin`.

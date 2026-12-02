@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs Planet 6 Slit's tests: SlitMath, and the real plugin class
+# Builds and runs P6 Overlay Slit's tests: SlitMath, and the real plugin class
 # with its real shaders rendered offscreen in a CGL context -- no Resolume, no
 # window. PNG snapshots land in build/tests/. Usage: tools/run_tests.sh
 set -e

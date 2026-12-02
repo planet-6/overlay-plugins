@@ -4,7 +4,7 @@
 #include <functional>
 #include <string>
 
-// Planet 6 Sort: pixel sorting, Kim Asendorf style.
+// P6 Overlay Sort: pixel sorting, Kim Asendorf style.
 //
 // Each row or column (or line at any Angle) is cut into spans: runs of pixels
 // whose Mask By channel lies inside the Low..High band, at most Length long.

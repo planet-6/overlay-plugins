@@ -1,6 +1,6 @@
-# Planet 6 Sort — pixel sorting (macOS FFGL effect)
+# P6 Overlay Sort — pixel sorting (macOS FFGL effect)
 
-Arena name **Planet 6 Sort**, ID **`P6PS`** (never change it: compositions
+Arena name **P6 Overlay Sort**, ID **`P6PS`** (never change it: compositions
 store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
 off disk except its shaders; works on a clip, layer, group or composition.
 

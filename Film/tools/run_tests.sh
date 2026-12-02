@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs Planet 6 Film's tests: FilmMath, and the real plugin class with
+# Builds and runs P6 Overlay Film's tests: FilmMath, and the real plugin class with
 # its real shaders rendered offscreen in a CGL context -- no Resolume, no
 # window. PNG snapshots land in build/tests/. Usage: tools/run_tests.sh
 set -e

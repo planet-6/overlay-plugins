@@ -1,4 +1,4 @@
-// Tests for Planet 6 Slit, no Resolume and no window:
+// Tests for P6 Overlay Slit, no Resolume and no window:
 //
 //   1. SlitMath, the CPU decisions (units, BPM, the map formulas, Curve and
 //      Steps, the history ring, the chunk growth, the VRAM budget, the age

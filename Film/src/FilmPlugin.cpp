@@ -152,7 +152,7 @@ private:
 static CFFGLPluginInfo PluginInfo(
 	PluginFactory< FilmPlugin >,
 	"P6FM",                                         // Plugin unique ID (max 4 chars) -- never change it
-	"Planet 6 Film",                                      // Plugin name (max 16 chars)
+	"P6 Overlay Film",                                      // Plugin name (max 16 chars)
 	2,                                              // API major version
 	1,                                              // API minor version
 	1,                                              // Plugin major version

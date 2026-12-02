@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Generates src/PaletteStops.inc: the colour stops Planet 6 Heat builds its
+# Generates src/PaletteStops.inc: the colour stops P6 Overlay Heat builds its
 # palette texture from. Run it only to change a palette; the plugin build does
 # not need Python.  Usage: python3 tools/make_palettes.py
 #

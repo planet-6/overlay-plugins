@@ -7,17 +7,17 @@ picture under it.
 
 | Effect (name in Arena) | ID | What it does |
 |---|---|---|
-| **Planet 6 Diff** | `P6DF` | Only what moves in the clip shows; still parts fade to black. |
-| **Planet 6 Film** | `P6FM` | Film grain, glow, halation (the red-orange fringe around highlights) and short light trails. |
-| **Planet 6 Liquid** | `P6DP` | The picture flows like liquid, pushed by animated curl noise or by its own brightness, with an optional ink-in-water smear. |
-| **Planet 6 Slit** | `P6SS` | Every row (or column, ring, angle or brightness level) comes from a different moment in time. |
-| **Planet 6 Heat** | `P6LH` | Thermal-camera colouring: a gradient map by brightness, with real FLIR palettes, optional heat from movement. |
-| **Planet 6 Paint** | `P6PT` | A live oil painting: anisotropic Kuwahara strokes that follow the edges, brush and canvas texture. |
-| **Planet 6 Lines** | `P6LL` | Rutt-Etra: the picture as horizontal scan lines lifted into 3D by brightness. |
-| **Planet 6 Points** | `P6LP` | The clip as a point cloud in space: brightness pushes points forward, the view orbits on its own. |
-| **Planet 6 Mosh** | `P6DM` | Datamosh: the picture melts into its own motion and snaps clean on an I-frame (button or every N beats). |
-| **Planet 6 Sort** | `P6PS` | Pixel sorting: within a brightness band, pixels are sorted into streaks along any angle. |
-| **Planet 6 Blobs** | `P6BT` | Blob tracking: boxes, lines and labels follow the bright, moving or coloured parts of the clip. |
+| **P6 Overlay Diff** | `P6DF` | Only what moves in the clip shows; still parts fade to black. |
+| **P6 Overlay Film** | `P6FM` | Film grain, glow, halation (the red-orange fringe around highlights) and short light trails. |
+| **P6 Overlay Fluid** | `P6DP` | The picture flows like liquid, pushed by animated curl noise or by its own brightness, with an optional ink-in-water smear. |
+| **P6 Overlay Slit** | `P6SS` | Every row (or column, ring, angle or brightness level) comes from a different moment in time. |
+| **P6 Overlay Heat** | `P6LH` | Thermal-camera colouring: a gradient map by brightness, with real FLIR palettes, optional heat from movement. |
+| **P6 Overlay Paint** | `P6PT` | A live oil painting: anisotropic Kuwahara strokes that follow the edges, brush and canvas texture. |
+| **P6 Overlay Lines** | `P6LL` | Rutt-Etra: the picture as horizontal scan lines lifted into 3D by brightness. |
+| **P6 Overlay Point** | `P6LP` | The clip as a point cloud in space: brightness pushes points forward, the view orbits on its own. |
+| **P6 Overlay Mosh** | `P6DM` | Datamosh: the picture melts into its own motion and snaps clean on an I-frame (button or every N beats). |
+| **P6 Overlay Sort** | `P6PS` | Pixel sorting: within a brightness band, pixels are sorted into streaks along any angle. |
+| **P6 Overlay Blobs** | `P6BT` | Blob tracking: boxes, lines and labels follow the bright, moving or coloured parts of the clip. |
 
 Resolume stores an effect in a composition by its 4-character ID, never its
 name, so the IDs above never change.
@@ -85,7 +85,7 @@ frame rate.
 **Mix** (0–100 %) is the last control of every effect: 0 gives the untouched
 input back exactly.
 
-### Planet 6 Diff
+### P6 Overlay Diff
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -97,7 +97,7 @@ input back exactly.
 | Output | Clip / Difference / Mask | Clip | Clip: the clip where it moved, black elsewhere. Difference: the coloured difference. Mask: white where it moved. |
 | Mix | 0 – 100 % | 100 | |
 
-### Planet 6 Film
+### P6 Overlay Film
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -112,7 +112,7 @@ input back exactly.
 | Unit | Frames / Seconds / Beats | Seconds | |
 | Mix | 0 – 100 % | 100 | |
 
-### Planet 6 Liquid
+### P6 Overlay Fluid
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -128,7 +128,7 @@ input back exactly.
 | Edge | Mirror / Clamp | Mirror | What a lookup past the picture edge shows. |
 | Mix | 0 – 100 % | 100 | |
 
-### Planet 6 Slit
+### P6 Overlay Slit
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -146,7 +146,7 @@ Right after it starts, the delayed part holds the oldest frame it has until
 enough history exists — a freeze, never a black flash. Stopping the clip for
 more than half a second clears the history.
 
-### Planet 6 Heat
+### P6 Overlay Heat
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -162,7 +162,7 @@ more than half a second clears the history.
 
 Transparent parts of the clip stay transparent.
 
-### Planet 6 Paint
+### P6 Overlay Paint
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -177,7 +177,7 @@ Transparent parts of the clip stay transparent.
 | Quality | Full / Half / Quarter | Quarter | Resolution the painting is computed at. Quarter is the cheap default; Half is a little crisper on outlines; Full costs about 4× Quarter. |
 | Mix | 0 – 100 % | 100 | |
 
-### Planet 6 Lines
+### P6 Overlay Lines
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -197,7 +197,7 @@ Transparent parts of the clip stay transparent.
 | Clip Level | 0 – 100 % | 30 | Brightness of the clip when Background = Clip. |
 | Mix | 0 – 100 % | 100 | |
 
-### Planet 6 Points
+### P6 Overlay Point
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -222,7 +222,7 @@ Transparent parts of the clip stay transparent.
 | Background / Clip Level | Black / Clip / Transparent, 0 – 100 % | Black, 20 | |
 | Mix | 0 – 100 % | 100 | |
 
-### Planet 6 Mosh
+### P6 Overlay Mosh
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -241,7 +241,7 @@ Transparent parts of the clip stay transparent.
 A hard cut in the clip counts as a deleted I-frame: the old shot stays and is
 dragged around by the new shot's motion until the next I-frame.
 
-### Planet 6 Sort
+### P6 Overlay Sort
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -258,7 +258,7 @@ dragged around by the new shot's motion until the next I-frame.
 | Unit | Frames / Seconds / Beats | Seconds | Progressive only. |
 | Mix | 0 – 100 % | 100 | |
 
-### Planet 6 Blobs
+### P6 Overlay Blobs
 
 | Control | Range | Default | |
 |---|---|---|---|
@@ -302,7 +302,7 @@ way and how it was verified.
 
 ## License
 
-GPL-3.0 — see `LICENSE`. Planet 6 Heat's Ironbow, Rainbow, Rainbow HC and
+GPL-3.0 — see `LICENSE`. P6 Overlay Heat's Ironbow, Rainbow, Rainbow HC and
 Glowbow palettes come from the R package
 [Thermimage](https://github.com/gtatters/Thermimage) (GPL-3.0), which extracted
 them from FLIR camera files; Inferno and Magma are matplotlib's (CC0). The

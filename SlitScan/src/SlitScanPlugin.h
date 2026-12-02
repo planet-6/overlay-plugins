@@ -7,7 +7,7 @@
 
 #include "SlitMath.h"
 
-// Planet 6 Slit: every row (or column, ring, angle or brightness level) of the
+// P6 Overlay Slit: every row (or column, ring, angle or brightness level) of the
 // picture comes from a different moment -- the classic slit-scan / time
 // displacement effect (TouchDesigner's Texture 3D TOP + Time Machine TOP,
 // After Effects' Time Displacement).

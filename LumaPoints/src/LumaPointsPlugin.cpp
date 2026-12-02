@@ -342,7 +342,7 @@ private:
 static CFFGLPluginInfo PluginInfo(
 	PluginFactory< LumaPointsPlugin >,
 	"P6LP",                                       // Plugin unique ID (max 4 chars) -- never change it
-	"Planet 6 Points",                            // Plugin name (max 16 chars)
+	"P6 Overlay Point",                            // Plugin name (max 16 chars)
 	2,                                            // API major version
 	1,                                            // API minor version
 	1,                                            // Plugin major version

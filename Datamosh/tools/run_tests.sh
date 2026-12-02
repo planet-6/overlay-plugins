@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs Planet 6 Mosh's tests: MoshMath, and the real plugin class
+# Builds and runs P6 Overlay Mosh's tests: MoshMath, and the real plugin class
 # with its real shaders rendered offscreen in a CGL context -- no Resolume, no
 # window -- then a GL_TIME_ELAPSED bench at 1920x1080 and 2048x768. PNG
 # snapshots land in build/tests/. Usage: tools/run_tests.sh

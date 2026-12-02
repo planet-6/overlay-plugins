@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs Planet 6 Blobs' tests: BlobMath / BlobFont, and the real
+# Builds and runs P6 Overlay Blobs' tests: BlobMath / BlobFont, and the real
 # plugin class with its real shaders rendered offscreen in a CGL context -- no
 # Resolume, no window. The plugin's translation unit is compiled with
 # tools/gl_spy.h force-included (test build only), so the test can count every

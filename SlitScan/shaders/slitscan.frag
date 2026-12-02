@@ -1,4 +1,4 @@
-// Planet 6 Slit: every pixel shows the clip from a different moment.
+// P6 Overlay Slit: every pixel shows the clip from a different moment.
 //
 // Per pixel: the delay MAP gives a fraction 0..1 (0 = live, 1 = the full
 // Delay); Reverse / Curve / Steps reshape it; the age table (filled on the CPU

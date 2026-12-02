@@ -1,4 +1,4 @@
-// Tests for Planet 6 Liquid, no Resolume and no window:
+// Tests for P6 Overlay Fluid, no Resolume and no window:
 //
 //   1. DisplaceMath, the CPU decisions (units, BPM, phase, smear, reset).
 //   2. The REAL DisplacePlugin class with its real shaders, run offscreen in a

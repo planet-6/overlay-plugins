@@ -5,7 +5,7 @@
 #include <utility>
 #include <vector>
 
-// Planet 6 Paint: the clip as a live oil painting -- flat brush strokes that lie
+// P6 Overlay Paint: the clip as a live oil painting -- flat brush strokes that lie
 // along the edges of the picture and keep those edges hard.
 //
 // An anisotropic Kuwahara filter (Kyprianidis, Kang & Doellner 2009) with

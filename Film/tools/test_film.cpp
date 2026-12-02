@@ -1,4 +1,4 @@
-// Tests for Planet 6 Film, no Resolume and no window:
+// Tests for P6 Overlay Film, no Resolume and no window:
 //
 //   1. FilmMath, the CPU decisions (trail decay, units, BPM, reset, grain
 //      seed and strength, pyramid size and normalisation, halation tint).

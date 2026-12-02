@@ -6,7 +6,7 @@
 
 #include "MoshMath.h"
 
-// Planet 6 Mosh: the picture melts into its own motion, like a video whose
+// P6 Overlay Mosh: the picture melts into its own motion, like a video whose
 // I-frames were deleted.
 //
 // Every frame the clip's block motion is estimated on the GPU (block matching

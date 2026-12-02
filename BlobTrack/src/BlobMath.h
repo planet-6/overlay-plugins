@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <vector>
 
-// Everything Planet 6 Blobs decides on the CPU, with no GL and no plugin state,
+// Everything P6 Overlay Blobs decides on the CPU, with no GL and no plugin state,
 // so tools/test_blobtrack.cpp drives the exact code the plugin runs (the
 // DiffMath / LineMath pattern of the other effects in this repo):
 //

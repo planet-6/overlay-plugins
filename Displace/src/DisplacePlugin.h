@@ -4,7 +4,7 @@
 #include <functional>
 #include <vector>
 
-// Planet 6 Liquid: the picture flows like liquid.
+// P6 Overlay Fluid: the picture flows like liquid.
 //
 // A smooth displacement field -- animated curl-style noise, or the gradient of
 // the clip's own brightness -- moves every pixel by up to Amount pixels. With

@@ -1,6 +1,6 @@
-# Planet 6 Film — grain, glow, halation, light trails (macOS FFGL effect)
+# P6 Overlay Film — grain, glow, halation, light trails (macOS FFGL effect)
 
-Arena name **Planet 6 Film**, ID **`P6FM`** (never change it: compositions store
+Arena name **P6 Overlay Film**, ID **`P6FM`** (never change it: compositions store
 the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing off disk
 except its shaders; works on a clip, layer, group or composition.
 

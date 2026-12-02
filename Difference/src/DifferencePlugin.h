@@ -3,7 +3,7 @@
 
 #include <functional>
 
-// Planet 6 Diff: only what moves in the clip shows; still parts fade to black.
+// P6 Overlay Diff: only what moves in the clip shows; still parts fade to black.
 //
 // Each frame is compared with the one before it. The per-pixel difference,
 // above a noise Threshold and scaled by Gain, is kept in a float trail buffer

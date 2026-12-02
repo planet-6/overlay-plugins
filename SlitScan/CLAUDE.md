@@ -1,6 +1,6 @@
-# Planet 6 Slit — every part of the picture from a different moment (macOS FFGL effect)
+# P6 Overlay Slit — every part of the picture from a different moment (macOS FFGL effect)
 
-Arena name **Planet 6 Slit**, ID **`P6SS`** (never change it: compositions
+Arena name **P6 Overlay Slit**, ID **`P6SS`** (never change it: compositions
 store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
 off disk except its shaders; works on a clip, layer, group or composition.
 

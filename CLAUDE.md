@@ -16,21 +16,21 @@ were learned there the hard way.
 
 | Folder | Arena name | ID | Tests | GPU at 1080p, defaults (M3 Pro, after the 2026-12-02 review) |
 |---|---|---|---|---|
-| `Difference/` | Planet 6 Diff | `P6DF` | 70 | ~2.4× a plain copy pass (2 passes) |
-| `Film/` | Planet 6 Film | `P6FM` | 162 | ~0.8 ms (was 1.2–1.4) |
-| `Displace/` | Planet 6 Liquid | `P6DP` | 146 | ~0.3 ms; heavy Smear ~0.9 |
-| `SlitScan/` | Planet 6 Slit | `P6SS` | 218 | ~0.5 ms, 303 MB VRAM |
-| `LumaHeat/` | Planet 6 Heat | `P6LH` | 232 | ~0.3 ms |
-| `Painting/` | Planet 6 Paint | `P6PT` | 174 | ~0.8 ms at Quarter (was 2.5 at Half); Full ~3.5 |
-| `LumaLines/` | Planet 6 Lines | `P6LL` | 221 | ~1.0 ms (was 2.8); 480 lines ~2.4 |
-| `LumaPoints/` | Planet 6 Points | `P6LP` | 264 | ~0.5 ms; Density 480 ~0.9 |
-| `Datamosh/` | Planet 6 Mosh | `P6DM` | 146 | ~1.3 ms, about a third less on still or black content; ~50 MB VRAM |
-| `PixelSort/` | Planet 6 Sort | `P6PS` | 276 | 1.1–1.5 ms (exact sort), about 40 % less on mostly black content; free angles were ~2.5–3, now about 25 % less |
-| `BlobTrack/` | Planet 6 Blobs | `P6BT` | 234 | ~0.3 ms GPU + ~0.2 ms CPU (async readback) |
+| `Difference/` | P6 Overlay Diff | `P6DF` | 70 | ~2.4× a plain copy pass (2 passes) |
+| `Film/` | P6 Overlay Film | `P6FM` | 162 | ~0.8 ms (was 1.2–1.4) |
+| `Displace/` | P6 Overlay Fluid | `P6DP` | 146 | ~0.3 ms; heavy Smear ~0.9 |
+| `SlitScan/` | P6 Overlay Slit | `P6SS` | 218 | ~0.5 ms, 303 MB VRAM |
+| `LumaHeat/` | P6 Overlay Heat | `P6LH` | 232 | ~0.3 ms |
+| `Painting/` | P6 Overlay Paint | `P6PT` | 174 | ~0.8 ms at Quarter (was 2.5 at Half); Full ~3.5 |
+| `LumaLines/` | P6 Overlay Lines | `P6LL` | 221 | ~1.0 ms (was 2.8); 480 lines ~2.4 |
+| `LumaPoints/` | P6 Overlay Point | `P6LP` | 264 | ~0.5 ms; Density 480 ~0.9 |
+| `Datamosh/` | P6 Overlay Mosh | `P6DM` | 146 | ~1.3 ms, about a third less on still or black content; ~50 MB VRAM |
+| `PixelSort/` | P6 Overlay Sort | `P6PS` | 276 | 1.1–1.5 ms (exact sort), about 40 % less on mostly black content; free angles were ~2.5–3, now about 25 % less |
+| `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 234 | ~0.3 ms GPU + ~0.2 ms CPU (async readback) |
 
-Display names were "P6 …" until 2026-12-02 and became "Planet 6 …" at the
-user's request, shortened to fit FFGL's 16 characters (the Outliner →
-"Planet 6 Outline" precedent). IDs did not change.
+Display names were "P6 …", then "Planet 6 …", and became "P6 Overlay …" on
+2026-12-02 at the user's request. The prefix leaves 5 of FFGL's 16 characters,
+so Liquid became Fluid and Points became Point. IDs did not change.
 
 **The performance review (2026-12-02) found the same host-side costs in every
 effect** — check any new one for them first: the SDK's `FFGLShader::Set( name )`
@@ -83,7 +83,7 @@ below in working form.
 
 - **IDs are permanent.** Arena stores a plugin by its 4-char ID, never its
   name. All use a `P6` prefix; the list is in the table above. Names are
-  "P6 …" and must fit FFGL's 16 characters.
+  "P6 Overlay …" and must fit FFGL's 16 characters.
 - **Ranged parameters speak real units** (`AddRangedParam`: `FF_TYPE_STANDARD`
   + the default-clamp workaround + `SetParamRange`). No normalise/denormalise
   pairs — that bug hid behind the defaults in five plugins.

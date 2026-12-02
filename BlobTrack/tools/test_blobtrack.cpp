@@ -1,4 +1,4 @@
-// Tests for Planet 6 Blobs, no Resolume and no window:
+// Tests for P6 Overlay Blobs, no Resolume and no window:
 //
 //   1. BlobMath and BlobFont, the CPU code: time units, connected components
 //      (against a flood-fill reference on random masks), the size filter, the
