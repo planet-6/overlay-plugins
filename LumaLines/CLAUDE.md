@@ -1,0 +1,230 @@
+# Planet 6 Lines — the Rutt/Etra scan look (macOS FFGL effect)
+
+Arena name **Planet 6 Lines**, ID **`P6LL`** (never change it: compositions
+store the ID, not the name). Effect (`FF_EFFECT`), one input. Reads nothing
+off disk except its shaders; works on a clip, layer, group or composition.
+
+## What it does
+
+The picture is redrawn as horizontal scan lines. Each line is lifted up by the
+brightness under it (Rec. 709 luma of the premultiplied input), and the whole
+raster is seen tilted back in a slight perspective. With `Hidden Lines = Hide`
+a near ridge hides the lines behind it, so the result reads as a plotted
+terrain; `Show` draws every line, like the beam of the original, which hid
+nothing.
+
+The 1972 Rutt/Etra scan processor did this in analog: the video's brightness
+was added to the CRT's vertical deflection, and the raster itself could be
+scaled and rotated by control voltages. Software emulations (vade's v002 Rutt
+Etra for Quartz Composer, Felix Turner's WebGL Rutt-Etra-Izer, the Isadora port,
+TouchDesigner builds) all became "a grid of vertices displaced by luma, viewed
+by a 3D camera"; this plugin is that, in one FFGL effect.
+
+## Parameters (append-only: panel position = index)
+
+| # | Name | Range | Default | |
+|---|---|---|---|---|
+| 0 | Lines | 8 – 480 | 100 | slider (`FF_TYPE_STANDARD`), rounded where used |
+| 1 | Height | 0 – 50 % | 10 | how far a white pixel lifts, % of frame height (at the plane's depth) |
+| 2 | Thickness | 0.5 – 12 px | 1.5 | output pixels; below 1 the line stays 1 px and fades |
+| 3 | Tilt | 0 – 75 ° | 30 | raster leans back; 0 = face-on, the flat 2D scan look |
+| 4 | Rotate | −60 – 60 ° | 0 | turn about the vertical axis |
+| 5 | Zoom | 50 – 200 % | 100 | screen-space scale about the centre |
+| 6 | Smoothing | 0 – 32 px | 2 | luma averaged along the line (v002's "Z extrude smoothing") |
+| 7 | Invert | bool | off | dark parts lift instead of bright |
+| 8 | Hidden Lines | Hide / Show | Hide | |
+| 9 | Color | White / Source / Luma / Tint | White | Luma = white at the picture's brightness (dark parts fade) |
+| 10–13 | Tint Hue/Saturation/Brightness/Alpha | 0 – 1 | phosphor green (0.36, 0.75, 1, 1) | four consecutive HSBA = Arena's single colour swatch |
+| 14 | Glow | 0 – 100 % | 30 | half-res Gaussian of the lines, added as light |
+| 15 | Background | Black / Clip / Transparent | Black | |
+| 16 | Clip Level | 0 – 100 % | 30 | clip brightness behind the lines when Background = Clip |
+| 17 | Mix | 0 – 100 % | 100 | against the untouched input |
+
+Ranged params use `AddRangedParam` and speak **real units** (see the Advanced
+Output plugins' root CLAUDE.md for the bug that rule came from). Nothing
+animates on its own, so there is no Unit / BPM parameter: Arena's own
+parameter animation (BPM sync, LFO, envelopes) drives Rotate, Tilt or Height.
+
+## Rendering approach
+
+Four passes per frame, each in its own FBO (attachments set once in
+`EnsureBuffers`, never re-attached per frame) except the last. At `Mix 0`
+only the last runs:
+
+1. **Luma map** (`lumalines_map.frag`): a Samples × Rows RGBA16F texture, one
+   texel per vertex, each the average premultiplied colour of a box: across,
+   the gap to the next vertex plus `Smoothing` px either side; up, the whole
+   band to the next line. Taps adapt to the box: one per ~2 input px (linear
+   filtering averages the pair between), 2–9 across and 2–5 up — 4 × 5 at the
+   defaults, 4 × 2 at 480 lines, where the first version always took 9 × 5.
+   Samples = one vertex per two output pixels (960 at 1080p), capped at 1024.
+2. **Raster** (`lumalines_lines.vert/.frag`), into an RGBA8 texture at the
+   host's viewport size plus a 24-bit depth renderbuffer. **No vertex data:**
+   every vertex comes from `gl_VertexID` (an empty VAO is bound because core
+   profile refuses a draw without one). The whole raster is **one
+   `GL_TRIANGLE_STRIP`**: per row, 2 vertices per sample plus the row's first
+   and last vertex repeated, which makes the joins between rows zero-area.
+   The first version drew `GL_TRIANGLES` (6 vertices per segment, no index
+   buffer, so no vertex reuse) and ran the vertex shader 3× as often.
+   - Lines are **quads expanded in screen space**: each vertex projects its
+     sample and both neighbours, offsets along the miter of the two segment
+     normals (capped at 2.5×) by `Thickness/2 + 1` px. macOS core profile has
+     no `glLineWidth > 1`. A `noperspective` edge distance gives a 1 px
+     anti-aliased ramp in the fragment shader.
+   - **Hidden lines**: pass 0 draws each row's *skirt* (lifted line down to
+     the same row lying flat) into depth only, **nearest row first**, so most
+     of each skirt lands behind depth already written and is rejected early;
+     pass 1 draws the lines farthest first with `LEQUAL` and no depth writes
+     (back-to-front "over" blending for Show). Depth is the row index (bottom
+     row nearest), not the true z. With Show the depth buffer is not even
+     cleared.
+3. **Glow**: two 9-tap Gaussian passes (across, up) at half resolution;
+   skipped entirely at Glow 0.
+4. **Output** (`lumalines_output.frag`) into the host FBO, blending **off**:
+   lines over the background, glow added as light, then `Mix` with the input.
+
+The camera (`linemath::Project`, CPU twin of `Project()` in the vertex shader;
+change one, change the other): plane x ∈ ±aspect, y ∈ ±1; tilt about X at the
+pivot row, then rotate about Y; lift added along the **view's up axis**; 36°
+vertical FOV with the camera at the distance where Tilt 0 fills the frame.
+
+## Decisions and traps
+
+- **Lift goes straight up the view, not along the plane's normal.** A normal
+  extrude is invisible at Tilt 0 (it only pushes points outward in
+  perspective), so the flat 2D look of the hardware — brightness added to the
+  vertical deflection — would be unreachable. Lifting along view-up keeps the
+  point's depth: it lands exactly above its base on screen, shrinks with
+  distance, and makes the skirt a plain vertical strip.
+- **Pivot at −0.5** (a quarter of the way up the picture). About the centre,
+  tilting pushed the bottom half toward the camera and off the frame; about
+  the bottom edge, the picture shrank into the lower half. At −0.5 the default
+  frame has the raster's bottom on screen and the top ~17 % free for the lifts.
+- **Lines draw half a row nearer than their own skirt.** At exactly the
+  skirt's depth the two primitives' interpolated z differs in the last bit,
+  and the lower half of every line (which lies over its own skirt) dropped out
+  as dark speckles — visible in the first Rotate snapshot. Half a row still
+  loses to the next nearer row's skirt, a whole row nearer.
+- **Depth = row index.** For any Tilt ≥ 0 and |Rotate| < 90° the rows are
+  already in that depth order, and a row depth can never let a line be cut by
+  its own lift. The ranges (Tilt 0–75, Rotate ±60) keep inside that.
+- **Invert lifts `alpha − luma`, not `1 − luma`**, and Source lines carry the
+  clip's alpha: a transparent part of the clip lifts nothing either way.
+- **Changing Lines never rebuilds a buffer on the host's thread.** Setters
+  only store scalars; the luma map is resized on the render thread when its
+  size no longer matches. With no VBO there is nothing else to rebuild, so no
+  mutex is needed (unlike the slice plugins' `stateMutex`).
+- **Every GL state we touch is saved and restored** by `GLStateGuard`
+  (program, VAO, active unit and units 0–2, draw/read FBO, viewport, depth
+  test/func/mask, colour mask, blend enable/func/equation, cull, scissor,
+  clear colour/depth). The ffglex scoped helpers reset to 0, which is FFGL's
+  default but not necessarily what the host had.
+- **The output pass disables blending** so `Background = Transparent` really
+  reaches the host as transparent.
+- **The luma map is RGBA16F**: at large Height an 8-bit map shows 256 terraces.
+- Input sampled through `MaxUV`, clamped half a texel inside the picture
+  (Difference's padded-texture edge bug).
+
+## Verifying without Resolume
+
+`tools/run_tests.sh` builds `tools/test_lumalines.cpp` against the real
+`LumaLinesPlugin` and its real shaders in an offscreen CGL 4.1 context: a host
+FBO bound, the picture in a padded power-of-two texture with **yellow padding**
+(anything read past MaxUV shows), and **non-default host state** (a program, a
+VAO, unit 1 active, a texture on unit 0, depth test `GL_GREATER` with writes
+off, blend `SRC_ALPHA, ONE`, a clear colour) that must come back exactly.
+221 checks: LineMath (counts, HSB, the camera), flat lines on black at the
+exact rows for 8/20/37 Lines and edge to edge, a white square lifting its
+lines by Height, hidden vs shown lines behind a ridge, Invert, transparent
+input, Thickness = column coverage sum for 1/3/6/10 px and the 0.5 px fade,
+the four colour modes, the three backgrounds, Glow, Smoothing, Tilt / Rotate /
+Zoom against the CPU camera, Lines changing every frame, Mix 0 bit-exact, host
+state, no GL errors, plus the per-pass timing table above. PNG snapshots of a non-symmetric "face" picture (`s*.png`)
+and of the numeric cases (`t*.png`) land in `build/tests/`.
+
+## Performance
+
+What a host pays per frame (M3 Pro). `tools/bench.sh` builds
+`tools/bench_lumalines.cpp` with Release flags and runs the plugin the way a
+host does — frames back to back, the GPU kept busy, one `GL_TIME_ELAPSED`
+query per frame read after the batch. `tools/bench.sh <dir>` links the
+`src/` and `shaders/` of another folder instead, for before/after. Numbers are
+the **best of four alternating rounds**: the machine was shared with Resolume
+and other test runs, which moved single runs by up to 2×, so the minimum is
+the honest comparison and the median is in brackets.
+
+| GPU ms / frame | 1920×1080 before → after | 2048×768 before → after | 1536×1024 before → after |
+|---|---|---|---|
+| default (100 lines, Hide, Glow 30) | 2.76 → **1.00** (1.40) | 1.52 → **0.98** (1.04) | 1.68 → **0.80** (0.90) |
+| 240 lines | 3.84 → **1.58** (1.95) | 2.95 → **1.40** (1.51) | 2.70 → **1.29** (1.35) |
+| 480 lines | 5.24 → **2.41** (2.88) | 4.92 → **2.35** (2.40) | 4.68 → **1.91** (1.96) |
+| 480 lines, Show | 3.06 → **1.47** (1.60) | 3.47 → **1.38** (1.39) | 3.75 → **1.18** (1.26) |
+| default, Glow 0 | 1.67 → **0.86** (0.88) | 1.37 → **0.72** (0.82) | 1.60 → **0.69** (0.73) |
+| default, Mix 0 | 2.13 → **0.21** (0.26) | 1.91 → **0.13** (0.15) | 2.17 → **0.13** (0.16) |
+
+CPU time of the call (GPU drained first, so only driver work is timed):
+0.2–0.3 ms before and after, 0.1 ms at Mix 0. It is the driver's submission
+cost, not ours: the ~30 `glGet*` of `GLStateGuard` read client-side cached
+state (no GPU round trip on macOS GL), and the whole Mix 0 call including the
+guard is 0.1 ms.
+
+Per pass (`run_tests.sh` defines `LUMALINES_PROFILE`, which wraps each pass in
+a query and reads it back — a stall, so test builds only; the Release bundle
+has no query code, checked with `nm`): at 480 lines 1080p the skirts are the
+largest pass (~0.5–0.6 ms, was ~1.05), then the lines (~0.35, was ~0.65), the
+map (~0.3), the output (~0.2), the glow (~0.05–0.09). The map's ~0.3 ms is
+mostly the cost of starting a render pass from an idle GPU in that stalling
+mode, not its taps.
+
+What changed for the numbers above, look unchanged (all 221 checks green,
+snapshots compared by eye): triangle strip instead of triangles; skirts
+nearest first; adaptive map taps; one FBO per target; uniform locations
+looked up once at InitGL (FFGLShader::Set did 37 `glGetUniformLocation` a
+frame) and constant uniforms set once; Mix 0 skips everything but the output
+pass; depth not cleared when Show.
+
+Deliberately **not** optimised:
+
+- **Skirt fill.** At 480 lines with Height 10 each skirt is ~50 px tall and
+  most of it overlaps the rows in front; nearest-first ordering already turns
+  that overlap into early depth rejects. Shortening a skirt saves at most one
+  line spacing (any far line sits at or above the next row's flat position),
+  and a per-column "floating horizon" prefix-max would be a different
+  renderer. A coarser skirt (every other sample) would let far lines peek
+  under the peaks of near ones.
+- **One vertex per two output pixels.** Coarser shows as straight facets on
+  steep edges with Smoothing 0; "invisible" vertices (behind a ridge) are only
+  known after the depth pass.
+- **24-bit depth, RGBA8 lines, full-resolution output pass**: each is under
+  0.1 ms here and all three are needed for the look.
+- **`GLStateGuard`'s full save/restore**: measured negligible, and Arena runs
+  other effects after us in the same context.
+
+## Overlap with Arena
+
+No built-in Rutt/Etra or luma-extrude effect was found: Resolume's effect
+documentation names none and no forum thread mentions one. Effects whose names
+suggest scan lines or low resolution (the brief mentions Stripper and LoRez)
+are, as far as could be checked, flat 2D image filters, and the 3D-looking
+built-ins (e.g. Stingy Sphere) map the clip onto a shape instead of displacing
+a raster by brightness. A Wire patch or a third-party FFGL could do it. **Not
+verified inside Arena's own effect browser** — the online docs list only a
+handful of the 100+ built-ins, so search Arena for "Rutt", "Extrude", "Scan"
+and "Line" before relying on this.
+
+## Sources
+
+- v002 Rutt Etra source (inputs Resolution X/Y, Z Extrude, Element Size,
+  Draw Mode, Blending, Depth Testing, X/Y/Z rotation…):
+  github.com/v002/v002-Rutt-Etra (`v002RuttEtraPlugIn.m`)
+- Isadora port (z-extrude, z-translate, wire frame size; "smoothing of the Z
+  extrude" existed only in the QC version): troikatronix.com/?p=1494,
+  community.troikatronix.com
+- Rhizome on Felix Turner's Rutt-Etra-Izer ("z-position of the vertices
+  depends on the brightness"; Line Separation): old.rhizome.org/editorial/2011/jun/14/ruttetra
+- GPU scanlines from `gl_VertexID` with triangle-expanded thickness because
+  drivers ignore wide lines: nas.sr/text/livecoding-scanlines-on-the-gpu
+- readymade-ui/rutt-etra (three.js uniforms: displace, multiplier, lineWidth,
+  lineOffset, origin) — github.com/readymade-ui/rutt-etra
+- Rutt/Etra history: en.wikipedia.org/wiki/Rutt/Etra_Video_Synthesizer,
+  videohistoryproject.org/node/6910
