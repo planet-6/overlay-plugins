@@ -23,6 +23,10 @@ were learned there the hard way.
 | `LumaHeat/` | Planet 6 Heat | `P6LH` | 232 | ~0.3 ms |
 | `Painting/` | Planet 6 Paint | `P6PT` | 174 | ~0.8 ms at Quarter (was 2.5 at Half); Full ~3.5 |
 | `LumaLines/` | Planet 6 Lines | `P6LL` | 221 | ~1.0 ms (was 2.8); 480 lines ~2.4 |
+| `LumaPoints/` | Planet 6 Points | `P6LP` | 264 | ~0.5 ms; Density 480 ~0.9 |
+| `Datamosh/` | Planet 6 Mosh | `P6DM` | 140 | ~1.3 ms; ~50 MB VRAM |
+| `PixelSort/` | Planet 6 Sort | `P6PS` | 274 | 1.1–1.5 ms (exact sort); free angles ~2.5–3 |
+| `BlobTrack/` | Planet 6 Blobs | `P6BT` | 234 | ~0.3 ms GPU + ~0.2 ms CPU (async readback) |
 
 Display names were "P6 …" until 2026-12-02 and became "Planet 6 …" at the
 user's request, shortened to fit FFGL's 16 characters (the Outliner →
@@ -40,7 +44,7 @@ frame (0.3–0.8 ms). GPU timings on this machine are only comparable when
 measured against a baseline in the same run: Arena and other processes share
 the GPU, and single medians moved ±50 % or more.
 
-All seven were built on 2026-12-02 and verified offscreen only; **none has been
+All eleven were built on 2026-12-02 (the last four after the review, with its lessons applied from the start) and verified offscreen only; **none has been
 loaded in Arena yet**. Each folder's `CLAUDE.md` has a "what to test in Arena"
 list and the overlap with Arena's built-ins (Arena has its own Heat,
 Kuwahara, Bloom and Displace effects and a SlitScanner; the reasons these

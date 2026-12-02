@@ -1,6 +1,6 @@
 # Planet 6 Overlay effects
 
-Seven FFGL 2.x video effects for **Resolume Arena on macOS** that you put on
+Eleven FFGL 2.x video effects for **Resolume Arena on macOS** that you put on
 any clip, layer, group or the composition, like a built-in effect. No camera,
 no depth sensor, no companion app and no Advanced Output: each one works on the
 picture under it.
@@ -14,6 +14,10 @@ picture under it.
 | **Planet 6 Heat** | `P6LH` | Thermal-camera colouring: a gradient map by brightness, with real FLIR palettes, optional heat from movement. |
 | **Planet 6 Paint** | `P6PT` | A live oil painting: anisotropic Kuwahara strokes that follow the edges, brush and canvas texture. |
 | **Planet 6 Lines** | `P6LL` | Rutt-Etra: the picture as horizontal scan lines lifted into 3D by brightness. |
+| **Planet 6 Points** | `P6LP` | The clip as a point cloud in space: brightness pushes points forward, the view orbits on its own. |
+| **Planet 6 Mosh** | `P6DM` | Datamosh: the picture melts into its own motion and snaps clean on an I-frame (button or every N beats). |
+| **Planet 6 Sort** | `P6PS` | Pixel sorting: within a brightness band, pixels are sorted into streaks along any angle. |
+| **Planet 6 Blobs** | `P6BT` | Blob tracking: boxes, lines and labels follow the bright, moving or coloured parts of the clip. |
 
 Resolume stores an effect in a composition by its 4-character ID, never its
 name, so the IDs above never change.
@@ -41,10 +45,11 @@ cmake -S Difference -B Difference/build
 cmake --build Difference/build --target install_dev
 ```
 
-All seven:
+All eleven:
 
 ```sh
-for p in Difference Film Displace SlitScan LumaHeat Painting LumaLines; do
+for p in Difference Film Displace SlitScan LumaHeat Painting LumaLines \
+         LumaPoints Datamosh PixelSort BlobTrack; do
     cmake -S "$p" -B "$p/build"
     cmake --build "$p/build" --target install_dev
 done
@@ -71,7 +76,8 @@ Difference/tools/run_tests.sh
 Everything below is in the effect's own panel, top to bottom. Ranged values are
 in real units: the number on the slider is the number the effect uses.
 
-**Time controls** (Decay, Trails, Delay, Period, Smear, Heat Decay) come with a
+**Time controls** (Decay, Trails, Delay, Period, Smear, Heat Decay, Orbit
+Period, Refresh, Heal, Settle, Adapt, Smoothing, Linger) come with a
 **Unit**: Frames, Seconds (default) or **Beats**, which follow Arena's BPM. The
 slider's label shows the unit, e.g. *Decay (beats)*. Times are the same at any
 frame rate.
@@ -191,11 +197,101 @@ Transparent parts of the clip stay transparent.
 | Clip Level | 0 – 100 % | 30 | Brightness of the clip when Background = Clip. |
 | Mix | 0 – 100 % | 100 | |
 
+### Planet 6 Points
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Density | 16 – 480 | 160 | Points across; rows follow the picture's shape. |
+| Point Size | 0.5 – 16 px | 4 | |
+| Size by Brightness | 0 – 100 % | 50 | Bright points bigger. |
+| Shape | Round / Square / Soft | Round | |
+| Depth | 0 – 100 % | 30 | How far white comes forward, as a share of the frame height. |
+| Invert | on / off | off | Dark comes forward instead. |
+| Threshold | 0 – 100 % | 8 | Points darker than this are dropped. |
+| Jitter | 0 – 100 % | 0 | Fixed random offset per point. |
+| Tilt / Rotate | −90 – 90° / −180 – 180° | 10 / 0 | |
+| Orbit | Off / Swing / Spin | Swing | Moves the view on its own: a slow figure eight, or a full turn. |
+| Orbit Period | 0 – 32 | 8 s | Time for one orbit; 0 = frozen. |
+| Orbit Range | 0 – 90° | 30 | How far Swing turns. |
+| Unit | Frames / Seconds / Beats | Seconds | |
+| Zoom / FOV | 50 – 300 % / 10 – 90° | 100 / 40 | FOV is a dolly zoom: the picture always fills the frame. |
+| Color | Source / White / Tint / Luma | Source | |
+| Tint | colour | blue | Used when Color = Tint. |
+| Blend | Additive / Solid | Additive | Solid: near points hide the ones behind. |
+| Glow | 0 – 100 % | 40 | |
+| Background / Clip Level | Black / Clip / Transparent, 0 – 100 % | Black, 20 | |
+| Mix | 0 – 100 % | 100 | |
+
+### Planet 6 Mosh
+
+| Control | Range | Default | |
+|---|---|---|---|
+| I-Frame | button | | One clean frame now (map it to MIDI). |
+| Refresh | 0 – 16 | 2 s | Automatic I-frame interval; 0 = button only. In Beats it lands on Arena's beat grid. |
+| Heal | 0 – 16 | 0 | Average time before a block snaps back to the clip at random; 0 = never. |
+| Unit | Frames / Seconds / Beats | Seconds | |
+| Amount | 0 – 200 % | 100 | How far the picture is pushed by the motion. |
+| Bloom | 0 – 100 % | 0 | Motion memory: 100 keeps applying the last motion (the classic "bloom"). |
+| Bleed | 0 – 100 % | 30 | How much of the clip's own change shows through. |
+| Threshold | 0 – 0.2 | 0.12 | Blocks the motion can't explain snap back to the clip; 0.2 = never. |
+| Block Size | 8 – 64 px | 16 | Macroblock size. |
+| Motion | Blocks / Smooth | Blocks | |
+| Mix | 0 – 100 % | 100 | |
+
+A hard cut in the clip counts as a deleted I-frame: the old shot stays and is
+dragged around by the new shot's motion until the next I-frame.
+
+### Planet 6 Sort
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Low / High | 0 – 1 | 0.30 / 1.0 | The band of pixels that get sorted. Low above High sorts the outside of the band. |
+| Mask By | Luma / Hue / Saturation | Luma | What the band measures. |
+| Sort By | Luma / Hue / Saturation | Luma | What the pixels are ordered by. |
+| Angle | 0 – 360° | 90 (down) | Direction of the streaks, clockwise from right. |
+| Reverse | on / off | off | |
+| Length | 8 – 1024 px | 256 | Longest streak. |
+| Randomness | 0 – 100 % | 50 | Varies streak length and the band per line. |
+| Feather | 0 – 64 px | 0 | Fades the ends of each streak. |
+| Mode | Sort / Progressive | Sort | Progressive sorts gradually and keeps going. |
+| Settle | 0 – 16 | 2 s | Progressive only: time to reach a full sort. |
+| Unit | Frames / Seconds / Beats | Seconds | Progressive only. |
+| Mix | 0 – 100 % | 100 | |
+
+### Planet 6 Blobs
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Source | Brightness / Motion / Color / Darkness | Brightness | What counts as a blob. |
+| Threshold | 0 – 1 | 0.5 | |
+| Softness | 0 – 4 | 1 | Blurs the mask first so blobs don't break up. |
+| Key Hue | 0 – 360° | 0 | Color source only. |
+| Adapt | 0 – 8 | 1 s | Motion source only: how fast the background is learned; 0 = frame difference. |
+| Min Size / Max Size | 0 – 20 / 5 – 100 % | 2 / 60 | Of the frame height. |
+| Max Blobs | 1 – 64 | 16 | |
+| Max Move | 1 – 50 % | 20 | Further than this between frames counts as a new blob. |
+| Smoothing | 0 – 2 | 0.05 s | Calms jitter without trailing fast moves. |
+| Linger | 0 – 4 | 0.3 s | A lost blob keeps its ID this long. |
+| Unit | Frames / Seconds / Beats | Seconds | |
+| Style | Box / Corners / Circle / Crosshair | Box | |
+| Fill | None / Tint / Invert | None | |
+| Lines | None / Nearest / All / Chain | Nearest | Connections between blobs. |
+| Labels | None / ID / Coordinates / Size / All | ID | |
+| Color | colour | white | |
+| Line Width | 0.5 – 8 px | 2 | |
+| Font Size | 1 – 6 | 2 | |
+| Background | Clip / Dimmed / Black / Transparent | Clip | |
+| Mix | 0 – 100 % | 100 | |
+
+The marks follow the picture one frame late: the mask is read back from the
+GPU asynchronously so Arena never waits for it.
+
 ## Repository layout
 
 ```
-Difference/ Film/ Displace/ SlitScan/        seven standalone
-LumaHeat/ Painting/ LumaLines/               projects, each
+Difference/ Film/ Displace/ SlitScan/        eleven standalone
+LumaHeat/ Painting/ LumaLines/ LumaPoints/   projects, each
+Datamosh/ PixelSort/ BlobTrack/
   src/  shaders/  tools/  CMakeLists.txt  CLAUDE.md
 vendor/ffgl/                                 FFGL SDK (submodule)
 cmake/Info.plist.in   scripts/install_dev.sh shared tooling
