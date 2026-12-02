@@ -1,0 +1,79 @@
+// Full-resolution picture -> half resolution, ONE pass for everything that
+// needs the picture's highlights (it replaced a full-res trail pass and a
+// separate prefilter; full-res RGBA16F traffic was the largest cost):
+//
+//   location 0  Trail    = max( Current, previous Trail * Keep )
+//   location 1  Current  = this frame's highlights (input * HighlightMask)
+//   location 2  Pyramid  = level 0 of the glow / halation pyramid:
+//                 rgb  the highlight colour (this frame, or the afterimage
+//                      where it is still above Threshold), for the glow
+//                 a    a scalar highlight strength for the halation: luma x
+//                      mask^2, so halation starts later than the glow (only
+//                      hot sources make it)
+//
+// The output lightens with max( Trail - Current, 0 ): only the afterimage
+// beyond what this frame already shows, so a still picture is unchanged exactly (both
+// textures hold the same half-floats) and the half resolution never shows as
+// a blurred copy of the picture's own highlights -- only the trail itself is
+// softened (by the 4x4 box), and a trail is a motion smear anyway.
+//
+// Four bilinear taps at +-1 picture texel around a 2x2 block centre: each tap
+// averages 2x2 pixels, so this is a 4x4 box -- no shimmer when a thin bright
+// line moves by one pixel. Tap coordinates are clamped to the picture first
+// (Difference's edge-clamp trap: the host texture is padded). Outputs whose
+// attachment is not bound (Trails off, or Glow and Halation off) are dropped
+// by glDrawBuffers.
+uniform sampler2D InputTexture;// padded: read through MaxUV
+uniform sampler2D TrailTexture;// previous Trail, half resolution, float
+uniform vec2 MaxUV;
+uniform vec2 TexelSize;        // 1 / picture size
+uniform int UseTrails;
+uniform float Keep;            // per-frame trail multiplier, 0..1
+uniform float Threshold;
+uniform float Knee;
+
+in vec2 uv;
+layout( location = 0 ) out vec4 TrailOut;
+layout( location = 1 ) out vec4 CurrentOut;
+layout( location = 2 ) out vec4 PyramidOut;
+
+void Tap( vec2 p, inout vec4 bright, inout float halo )
+{
+	p          = clamp( p, TexelSize * 0.5, vec2( 1.0 ) - TexelSize * 0.5 );
+	vec4  c    = texture( InputTexture, p * MaxUV );
+	float mask = HighlightMask( c, Threshold, Knee );
+	bright += c * mask;// premultiplied stays premultiplied
+	halo += Luma( c.rgb ) * mask * mask;
+}
+
+void main()
+{
+	vec4  current = vec4( 0.0 );
+	float halo    = 0.0;
+	Tap( uv + vec2( -TexelSize.x, -TexelSize.y ), current, halo );
+	Tap( uv + vec2( TexelSize.x, -TexelSize.y ), current, halo );
+	Tap( uv + vec2( -TexelSize.x, TexelSize.y ), current, halo );
+	Tap( uv + vec2( TexelSize.x, TexelSize.y ), current, halo );
+	current *= 0.25;
+	halo *= 0.25;
+
+	vec4 trail = current;
+	vec3 glow  = current.rgb;
+	if( UseTrails != 0 )
+	{
+		trail = max( current, texture( TrailTexture, uv ) * Keep );
+		// The afterimage glows too, but only while it is itself above
+		// Threshold: a faded trail stops glowing before it stops showing.
+		// Judged on the premultiplied luma (as if over opaque black): the
+		// trail's alpha fades with its colour, so un-premultiplying would
+		// keep a fading trail at full brightness and glowing to the end.
+		float trailMask = smoothstep( Threshold - Knee, Threshold + Knee, Luma( trail.rgb ) );
+		vec3  excess    = max( trail.rgb * trailMask - current.rgb, 0.0 );
+		glow += excess;
+		halo += Luma( excess ) * trailMask;
+	}
+
+	TrailOut   = trail;
+	CurrentOut = current;
+	PyramidOut = vec4( glow, halo );
+}
