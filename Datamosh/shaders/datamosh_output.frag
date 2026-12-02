@@ -1,7 +1,7 @@
 // What the host sees: the mosh, blended with the untouched input by Mix. The
 // history holds the mosh as a difference from this frame's input
-// (datamosh_mosh.frag explains why), so the mosh is input + history, and Mix
-// scales the difference. Both ends are premultiplied, so the blend stays
+// (datamosh_mosh.frag explains why), so the mosh is input + history, blended
+// with the input by Mix. Both ends are premultiplied, so the blend stays
 // valid. Mix 0 never reaches this shader with a mosh to blend (the plugin
 // skips every other pass and binds the input twice) and returns the input
 // texel exactly.
@@ -21,7 +21,9 @@ void main()
 		fragColor = source;
 		return;
 	}
-	vec4 mosh = clamp( source + texture( HistoryTexture, uv ), 0.0, 1.0 );
+	// The history is relative to the input as 8 bits hold it (Clip8 there).
+	vec4 clean = floor( clamp( source, 0.0, 1.0 ) * 255.0 + 0.5 ) / 255.0;
+	vec4 mosh  = clamp( clean + texture( HistoryTexture, uv ), 0.0, 1.0 );
 	mosh.rgb  = min( mosh.rgb, vec3( mosh.a ) );
 	fragColor = Mix >= 1.0 ? mosh : mix( source, mosh, Mix );
 }

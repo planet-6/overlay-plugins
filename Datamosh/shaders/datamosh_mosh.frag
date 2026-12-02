@@ -4,7 +4,7 @@
 // block's vector, plus the residual the encoder computed against the REAL
 // last frame":
 //
-//   mosh( p ) = history( p - field * dt * Amount )
+//   mosh( p ) = history( p - push )
 //             + Bleed * ( this( p ) - last( p - estimate ) )
 //
 // While history is the real last frame the residual corrects it exactly and
@@ -34,17 +34,21 @@
 // 0.5 every frame rounded a little the same way each time, and a still noisy
 // clip drifted visibly within a second. Near 0, where a clean or lightly
 // moshed picture's difference lives, half floats are exact to far below 8 bits.
+//
+// "Clean input" everywhere here means the input as the RGBA8 clip buffer can
+// hold it (Clip8). With a 16-bit or float input the difference used to be taken
+// from the full-precision input but added back to the 8-bit copy, so a still
+// clip gained the rounding error again on EVERY frame (8 % in two seconds).
 uniform sampler2D InputTexture;   // this frame, padded: read through MaxUV
 uniform sampler2D PrevClipTexture;// last frame's clean input, our own buffer
 uniform sampler2D HistoryTexture; // last mosh output MINUS last clean input, RGBA16F
-uniform sampler2D FieldTexture;   // per block, px per second (Bloom included)
+uniform sampler2D PushTexture;    // per block: px to push this frame (Bloom and Amount included)
 uniform sampler2D InfoTexture;    // per block: raw vector px/frame, match error
 uniform sampler2D CutTexture;     // 1 x 1: share of blocks that failed to match
 uniform vec2 MaxUV;
 uniform vec2 PictureSize;   // px
 uniform float BlockSize;    // px
 uniform vec2 BlockGridSize; // BlockSize * blocks, px: block centres -> texel centres
-uniform float AdvectScale;  // field (px/s) -> this frame's push, px: dt * Amount
 uniform float Bleed;        // residual weight, 0..1
 uniform float Threshold;    // intra above this mean luma error (huge = never)
 uniform float HealProbability;
@@ -80,6 +84,12 @@ float Random( ivec2 block, int seed )
 	return float( h & 0x00ffffffu ) / 16777216.0;
 }
 
+// The input as the clip buffer stores it; datamosh_output.frag has the same line.
+vec4 Clip8( vec4 c )
+{
+	return floor( clamp( c, 0.0, 1.0 ) * 255.0 + 0.5 ) / 255.0;
+}
+
 // The last OUTPUT at p: the history holds it as a difference from that
 // frame's clean input (see the header).
 vec4 LastOutput( vec2 p )
@@ -87,29 +97,30 @@ vec4 LastOutput( vec2 p )
 	return Own( PrevClipTexture, p ) + Own( HistoryTexture, p );
 }
 
-// The new output as a difference from this frame's input, kept a valid
+// The new output as a difference from this frame's clean input, kept a valid
 // premultiplied colour (0..1, no channel brighter than its alpha).
-vec4 Store( vec4 picture, vec4 now )
+vec4 Store( vec4 picture, vec4 clean )
 {
 	picture     = clamp( picture, 0.0, 1.0 );
 	picture.rgb = min( picture.rgb, vec3( picture.a ) );
-	return picture - now;
+	return picture - clean;
 }
 
 void main()
 {
 	vec2 p   = gl_FragCoord.xy;// pixel centre, px
-	vec4 now = Input( p );
-	clipOut  = now;
+	vec4 now   = Input( p );
+	vec4 clean = Clip8( now );
+	clipOut    = clean;
 
 	if( IFrame == 1 )
 	{
-		historyOut = vec4( 0.0 );
+		historyOut = Store( now, clean );
 		return;
 	}
 	if( texelFetch( CutTexture, ivec2( 0 ), 0 ).r > kCutShare )
 	{
-		historyOut = Store( LastOutput( p ), now );
+		historyOut = Store( LastOutput( p ), clean );
 		return;
 	}
 
@@ -118,7 +129,7 @@ void main()
 	bool  intra = info.z > Threshold || Random( block, FrameSeed ) < HealProbability;
 	if( intra )
 	{
-		historyOut = vec4( 0.0 );
+		historyOut = Store( now, clean );
 		return;
 	}
 
@@ -126,7 +137,7 @@ void main()
 	if( Smooth == 1 )
 	{
 		vec2 at  = p / BlockGridSize;
-		push     = texture( FieldTexture, at ).xy * AdvectScale;
+		push     = texture( PushTexture, at ).xy;
 		estimate = texture( InfoTexture, at ).xy;
 	}
 	else
@@ -134,10 +145,10 @@ void main()
 		// Whole pixels: a texel-exact copy, as a full-pel decoder does. The
 		// moved blocks stay sharp instead of blurring a little more on every
 		// frame of bilinear resampling.
-		push     = floor( texelFetch( FieldTexture, block, 0 ).xy * AdvectScale + 0.5 );
+		push     = floor( texelFetch( PushTexture, block, 0 ).xy + 0.5 );
 		estimate = floor( info.xy + 0.5 );
 	}
 
-	vec4 residual = now - Own( PrevClipTexture, p - estimate );
-	historyOut    = Store( LastOutput( p - push ) + Bleed * residual, now );
+	vec4 residual = clean - Own( PrevClipTexture, p - estimate );
+	historyOut    = Store( LastOutput( p - push ) + Bleed * residual, clean );
 }

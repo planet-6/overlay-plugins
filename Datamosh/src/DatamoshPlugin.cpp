@@ -61,7 +61,10 @@ enum
 	U_MOTION_Q_SIZE,
 	U_MOTION_E_SIZE,
 	U_MOTION_S_SIZE,
-	U_MOTION_INV_FRAME,
+	U_MOTION_FRAME_SECONDS,
+	U_MOTION_AMOUNT,
+	U_MOTION_WHOLE,
+	U_MOTION_RESET,
 	U_MOTION_KEEP,
 };
 enum
@@ -74,7 +77,6 @@ enum
 	U_MOSH_PICTURE_SIZE,
 	U_MOSH_BLOCK_SIZE,
 	U_MOSH_BLOCK_GRID,
-	U_MOSH_ADVECT,
 	U_MOSH_BLEED,
 	U_MOSH_THRESHOLD,
 	U_MOSH_HEAL,
@@ -128,10 +130,10 @@ GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum format, 
 	return texture;
 }
 
-// A framebuffer with its colour attachments fixed for life (one, or two for
-// an MRT pass, with glDrawBuffers -- per-FBO state, so set once here). The
+// A framebuffer with its colour attachments fixed for life (one, or up to three
+// for an MRT pass, with glDrawBuffers -- per-FBO state, so set once here). The
 // current binding is put back, so this is safe outside a frame as well.
-GLuint MakeFramebuffer( GLuint first, GLuint second = 0 )
+GLuint MakeFramebuffer( GLuint first, GLuint second = 0, GLuint third = 0 )
 {
 	GLint previous = 0;
 	glGetIntegerv( GL_FRAMEBUFFER_BINDING, &previous );
@@ -142,8 +144,10 @@ GLuint MakeFramebuffer( GLuint first, GLuint second = 0 )
 	if( second != 0 )
 	{
 		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, second, 0 );
-		const GLenum both[ 2 ] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
-		glDrawBuffers( 2, both );
+		if( third != 0 )
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, third, 0 );
+		const GLenum targets[ 3 ] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+		glDrawBuffers( third != 0 ? 3 : 2, targets );
 	}
 	glBindFramebuffer( GL_FRAMEBUFFER, static_cast< GLuint >( previous ) );
 	return framebuffer;
@@ -202,10 +206,15 @@ private:
 	bool      restored      = false;
 };
 
+// The clear is not for the pixels (every pass overwrites its whole target): it
+// tells Apple's tile-based GPU that the old contents are not needed, so it does
+// not load them from memory first. About 7 % of the frame. The colour is
+// irrelevant, so the host's clear colour is left alone.
 void BindTarget( GLuint framebuffer, int width, int height )
 {
 	glBindFramebuffer( GL_FRAMEBUFFER, framebuffer );
 	glViewport( 0, 0, width, height );
+	glClear( GL_COLOR_BUFFER_BIT );
 }
 
 void SetSampler( const FFGLShader& shader, const char* name, int unit )
@@ -338,11 +347,15 @@ void DatamoshPlugin::LookUpUniforms()
 		SetSampler( motionShader, "SCur", 4 );
 		SetSampler( motionShader, "SPrev", 5 );
 		SetSampler( motionShader, "FieldPrev", 6 );
+		SetSampler( motionShader, "PushPrev", 7 );
 		motionUniforms[ U_MOTION_BLOCK_SIZE ] = motionShader.FindUniform( "BlockSize" );
 		motionUniforms[ U_MOTION_Q_SIZE ]     = motionShader.FindUniform( "QSize" );
 		motionUniforms[ U_MOTION_E_SIZE ]     = motionShader.FindUniform( "ESize" );
 		motionUniforms[ U_MOTION_S_SIZE ]     = motionShader.FindUniform( "SSize" );
-		motionUniforms[ U_MOTION_INV_FRAME ]  = motionShader.FindUniform( "InvFrameSeconds" );
+		motionUniforms[ U_MOTION_FRAME_SECONDS ] = motionShader.FindUniform( "FrameSeconds" );
+		motionUniforms[ U_MOTION_AMOUNT ]     = motionShader.FindUniform( "Amount" );
+		motionUniforms[ U_MOTION_RESET ]      = motionShader.FindUniform( "Reset" );
+		motionUniforms[ U_MOTION_WHOLE ]      = motionShader.FindUniform( "Whole" );
 		motionUniforms[ U_MOTION_KEEP ]       = motionShader.FindUniform( "Keep" );
 	}
 	{
@@ -355,14 +368,13 @@ void DatamoshPlugin::LookUpUniforms()
 		SetSampler( moshShader, "InputTexture", 0 );
 		SetSampler( moshShader, "PrevClipTexture", 1 );
 		SetSampler( moshShader, "HistoryTexture", 2 );
-		SetSampler( moshShader, "FieldTexture", 3 );
+		SetSampler( moshShader, "PushTexture", 3 );
 		SetSampler( moshShader, "InfoTexture", 4 );
 		SetSampler( moshShader, "CutTexture", 5 );
 		moshUniforms[ U_MOSH_MAX_UV ]       = moshShader.FindUniform( "MaxUV" );
 		moshUniforms[ U_MOSH_PICTURE_SIZE ] = moshShader.FindUniform( "PictureSize" );
 		moshUniforms[ U_MOSH_BLOCK_SIZE ]   = moshShader.FindUniform( "BlockSize" );
 		moshUniforms[ U_MOSH_BLOCK_GRID ]   = moshShader.FindUniform( "BlockGridSize" );
-		moshUniforms[ U_MOSH_ADVECT ]       = moshShader.FindUniform( "AdvectScale" );
 		moshUniforms[ U_MOSH_BLEED ]        = moshShader.FindUniform( "Bleed" );
 		moshUniforms[ U_MOSH_THRESHOLD ]    = moshShader.FindUniform( "Threshold" );
 		moshUniforms[ U_MOSH_HEAL ]         = moshShader.FindUniform( "HealProbability" );
@@ -474,10 +486,11 @@ bool DatamoshPlugin::EnsureBlocks( int size )
 	infoTexture    = MakeTexture( blocksX, blocksY, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT );
 	for( int i = 0; i < 2; ++i )
 	{
-		// RG32F: the field is fed back every frame; half floats step by 1/64 px
+		// RGBA32F: the memory is fed back every frame; half floats step by 1/64 px
 		// at 32 px and the bloom would creep.
-		field[ i ]     = MakeTexture( blocksX, blocksY, GL_RG32F, GL_RG, GL_FLOAT );
-		motionFbo[ i ] = MakeFramebuffer( field[ i ], infoTexture );
+		field[ i ]     = MakeTexture( blocksX, blocksY, GL_RGBA32F, GL_RGBA, GL_FLOAT );
+		push[ i ]      = MakeTexture( blocksX, blocksY, GL_RGBA32F, GL_RGBA, GL_FLOAT );
+		motionFbo[ i ] = MakeFramebuffer( field[ i ], infoTexture, push[ i ] );
 		ClearFramebuffer( motionFbo[ i ], blocksX, blocksY );
 	}
 	currentField = 0;
@@ -515,6 +528,8 @@ void DatamoshPlugin::ReleaseBlocks()
 	glDeleteTextures( 2, field );
 	if( infoTexture != 0 )
 		glDeleteTextures( 1, &infoTexture );
+	glDeleteTextures( 2, push );
+	push[ 0 ] = push[ 1 ] = 0;
 	motionFbo[ 0 ] = motionFbo[ 1 ] = field[ 0 ] = field[ 1 ] = infoTexture = 0;
 	blocksX = blocksY = blockSizeInUse = 0;
 }
@@ -665,12 +680,16 @@ FFResult DatamoshPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		Scoped2DTextureBinding  bind5( sPrev );
 		ScopedSamplerActivation activate6( 6 );
 		Scoped2DTextureBinding  bind6( field[ currentField ] );
+		ScopedSamplerActivation activate7( 7 );
+		Scoped2DTextureBinding  bind7( push[ currentField ] );
 		glUniform1i( motionUniforms[ U_MOTION_BLOCK_SIZE ], blockSizeInUse );
 		glUniform2i( motionUniforms[ U_MOTION_Q_SIZE ], qWidth, qHeight );
 		glUniform2i( motionUniforms[ U_MOTION_E_SIZE ], eWidth, eHeight );
 		glUniform2i( motionUniforms[ U_MOTION_S_SIZE ], sWidth, sHeight );
-		// The first frame has no duration; its vectors are all 0 anyway.
-		glUniform1f( motionUniforms[ U_MOTION_INV_FRAME ], static_cast< float >( 1.0 / std::max( frameSeconds, 1.0 / 240.0 ) ) );
+		glUniform1f( motionUniforms[ U_MOTION_FRAME_SECONDS ], static_cast< float >( frameSeconds ) );
+		glUniform1f( motionUniforms[ U_MOTION_AMOUNT ], amount / 100.0f );
+		glUniform1i( motionUniforms[ U_MOTION_RESET ], reset ? 1 : 0 );
+		glUniform1i( motionUniforms[ U_MOTION_WHOLE ], motion == 1 ? 0 : 1 );
 		glUniform1f( motionUniforms[ U_MOTION_KEEP ], static_cast< float >( keep ) );
 		quad.Draw();
 		currentField = nextField;
@@ -704,7 +723,7 @@ FFResult DatamoshPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		ScopedSamplerActivation activate2( 2 );
 		Scoped2DTextureBinding  bind2( history[ current ] );
 		ScopedSamplerActivation activate3( 3 );
-		Scoped2DTextureBinding  bind3( field[ currentField ] );
+		Scoped2DTextureBinding  bind3( push[ currentField ] );
 		ScopedSamplerActivation activate4( 4 );
 		Scoped2DTextureBinding  bind4( infoTexture );
 		ScopedSamplerActivation activate5( 5 );
@@ -713,7 +732,6 @@ FFResult DatamoshPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		glUniform2f( moshUniforms[ U_MOSH_PICTURE_SIZE ], static_cast< float >( width ), static_cast< float >( height ) );
 		glUniform1f( moshUniforms[ U_MOSH_BLOCK_SIZE ], static_cast< float >( blockSizeInUse ) );
 		glUniform2f( moshUniforms[ U_MOSH_BLOCK_GRID ], static_cast< float >( blocksX * blockSizeInUse ), static_cast< float >( blocksY * blockSizeInUse ) );
-		glUniform1f( moshUniforms[ U_MOSH_ADVECT ], static_cast< float >( frameSeconds * amount / 100.0 ) );
 		glUniform1f( moshUniforms[ U_MOSH_BLEED ], bleed / 100.0f );
 		// The top of the slider switches intra off altogether.
 		glUniform1f( moshUniforms[ U_MOSH_THRESHOLD ], threshold >= kThresholdMax ? 1.0e9f : threshold );

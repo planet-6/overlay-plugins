@@ -497,6 +497,38 @@ public:
 		return ok;
 	}
 
+	// A host frame whose input texture is 16-bit (an Arena 16 bpc composition):
+	// `values` are premultiplied RGBA floats in GL row order. The 8-bit texture
+	// comes back with the next RestoreInput().
+	bool FrameDeep( GLint format, const std::vector< float >& values, double dt )
+	{
+		glBindTexture( GL_TEXTURE_2D, inputTex );
+		glTexImage2D( GL_TEXTURE_2D, 0, format, kHW, kHH, 0, GL_RGBA, GL_FLOAT, nullptr );
+		glTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, kW, kH, GL_RGBA, GL_FLOAT, values.data() );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		now += dt;
+		glBindFramebuffer( GL_FRAMEBUFFER, hostFbo );
+		glViewport( 0, 0, kW, kH );
+		FFGLTextureStruct   tex  = { kW, kH, kHW, kHH, inputTex };
+		FFGLTextureStruct*  list = &tex;
+		ProcessOpenGLStruct gl   = { 1, &list, hostFbo };
+		const bool          ok   = plugin.ProcessOpenGL( &gl ) == FF_SUCCESS;
+		pixels.assign( kW * kH * 4, 0 );
+		glReadPixels( 0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
+		width  = kW;
+		height = kH;
+		return ok;
+	}
+	void RestoreInput()
+	{
+		std::vector< std::uint8_t > magenta( kHW * kHH * 4, 255 );
+		for( int i = 0; i < kHW * kHH; ++i )
+			magenta[ i * 4 + 1 ] = 0;
+		glBindTexture( GL_TEXTURE_2D, inputTex );
+		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, kHW, kHH, 0, GL_RGBA, GL_UNSIGNED_BYTE, magenta.data() );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+	}
+
 	// Picture coordinates are top-down (y = 0 at the top), GL rows bottom-up.
 	float Out( int x, int y, int c ) const { return pixels[ ( ( height - 1 - y ) * width + x ) * 4 + c ] / 255.0f; }
 	float In( int x, int y, int c ) const { return input[ ( ( height - 1 - y ) * width + x ) * 4 + c ] / 255.0f; }
@@ -735,6 +767,76 @@ static void TestPlugin()
 		CHECK( h.MaxDiffInput() <= 1 );
 		h.Defaults();
 	}
+
+	// -- A still 16-bit clip stays put too: the history is relative to the 8-bit
+	//    clip copy, so a difference taken from the full-precision input grew by
+	//    the rounding error on every frame (0.16 max after 120 frames) --
+	for( const GLint format : { GL_RGBA16, GL_RGBA16F } )
+	{
+		h.Defaults();
+		h.Set( P_REFRESH, 0.0f );
+		std::vector< float > deep( kW * kH * 4, 1.0f );
+		for( int i = 0; i < kW * kH; ++i )
+			for( int c = 0; c < 3; ++c )
+				deep[ i * 4 + c ] = 0.2f + 0.6f * ( i % kW + 0.37f * ( i / kW ) * ( c + 1 ) / kH ) / kW;
+		h.FrameDeep( format, deep, 3.0 );
+		for( int i = 0; i < 300; ++i )
+			h.FrameDeep( format, deep, dt );
+		int worst = 0;
+		for( size_t k = 0; k < deep.size(); ++k )
+			worst = std::max( worst, std::abs( int( h.pixels[ k ] ) - int( std::lround( deep[ k ] * 255.0f ) ) ) );
+		std::printf( "  still %s clip, 300 frames without an I-frame: worst difference %d / 255\n", format == GL_RGBA16 ? "16-bit" : "half float", worst );
+		CHECK( worst <= 1 );
+	}
+	h.RestoreInput();
+	h.Defaults();
+
+	// -- Bloom holds the clip's real speed when the clip is slower than the host:
+	//    a pan at 120 px/s as a 60, 30, 25 and 15 fps clip in a 60 fps host, then
+	//    held still. What Bloom 100 pushes on afterwards must not depend on the
+	//    clip's frame rate (it ran 2x at 30 fps, 4x at 15). --
+	for( const double fps : { 60.0, 30.0, 25.0, 15.0 } )
+	{
+		h.Defaults();
+		h.Set( P_REFRESH, 0.0f );
+		h.Set( P_BLEED, 0.0f );
+		h.Set( P_THRESHOLD, 0.2f );
+		h.Set( P_BLOOM, 100.0f );
+		Picture                     clipFrame = Shifted( 0.0f, 0.0f, 1 );
+		int                         last      = 0;
+		std::vector< std::uint8_t > atStop;
+		h.Frame( clipFrame, 3.0 );
+		for( int i = 1; i < 41; ++i )
+		{
+			const int k = i < 31 ? static_cast< int >( i / 60.0 * fps + 1e-6 ) : last;
+			if( k != last )
+			{
+				last      = k;
+				clipFrame = Shifted( static_cast< float >( k / fps * 120.0 ), 0.0f, 1 );
+			}
+			h.Frame( clipFrame, dt );
+			if( i == 30 )
+				atStop = h.pixels;
+		}
+		// The shift that best explains the picture 10 frames later by the one at the stop.
+		double bestSum = 1e18;
+		int    best    = -1;
+		for( int d = 0; d <= 90; ++d )
+		{
+			double sum = 0.0;
+			for( int y = 40; y < 140; y += 2 )
+				for( int x = 170; x < 270; ++x )
+					sum += std::abs( int( h.pixels[ ( y * kW + x ) * 4 ] ) - int( atStop[ ( y * kW + x - d ) * 4 ] ) );
+			if( sum < bestSum )
+			{
+				bestSum = sum;
+				best    = d;
+			}
+		}
+		std::printf( "  Bloom 100, %2.0f fps clip in a 60 fps host: pushed on %d px in 10 frames (true 20)\n", fps, best );
+		CHECK( best >= 17 && best <= 23 );
+	}
+	h.Defaults();
 
 	// -- A cut is the deleted I-frame: the old picture stays, the new scene's
 	//    motion drags it. Background: still; object: moving +4 px per frame. --

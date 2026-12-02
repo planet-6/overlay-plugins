@@ -35,26 +35,47 @@
 // An absolute error limit cannot tell a cut between two low-contrast scenes
 // from motion in a high-contrast one.
 //
-// Output 0, the motion FIELD the mosh pass carries the picture by, in px per
-// SECOND (so a remembered field moves the same distance per second at any
-// frame rate). Output 1, this frame's raw estimate: vector in px per frame,
-// the best match's mean error (the intra decision), and the block's contrast.
+// Output 0, the motion memory: xy the remembered motion in px per SECOND (so it
+// moves the same distance per second at any frame rate), z the seconds since
+// this block last changed, w the px already pushed since then. Output 1, this
+// frame's raw estimate: vector in px per frame, the best match's mean error
+// (the intra decision), and the block's contrast. Output 2, the px the mosh
+// pass pushes the block by this frame, and z the clip's frame time here.
+//
+// z and w are there for clips slower than the host. A 30 fps clip in a 60 fps
+// composition shows every frame twice: its vector belongs to TWO host frames,
+// and on the repeat Bloom keeps pushing. Divided by one host frame the memory
+// ran 2x too fast (4x at 15 fps). So the speed is vector / time since the last
+// change, and what Bloom pushed on the repeats is taken off the next vector.
+// 24 and 25 fps clips alternate 2 and 3 host frames, and a memory that keeps
+// the stronger speed would keep the shorter one's: the longest recent interval
+// is used (kIntervalDecay; 25 fps needs its 3 to outlast two 2s).
 uniform sampler2D QCur; // luma, 1/4 resolution, this frame
 uniform sampler2D QPrev;// ... last frame (bilinear filtering on)
 uniform sampler2D ECur; // luma, 1/8 resolution
 uniform sampler2D EPrev;
 uniform sampler2D SCur; // luma, 1/16 resolution
 uniform sampler2D SPrev;
-uniform sampler2D FieldPrev;// last field, px per second
+uniform sampler2D FieldPrev;// last memory (output 0)
+uniform sampler2D PushPrev; // last output 2
 uniform int BlockSize;  // px, a multiple of 4
 uniform ivec2 QSize;
 uniform ivec2 ESize;
 uniform ivec2 SSize;
-uniform float InvFrameSeconds;// px per frame -> px per second
+uniform float FrameSeconds;   // this host frame
+uniform float Amount;         // 1 = push by the measured motion
+uniform int   Whole;          // 1 (Blocks): the mosh pass rounds the push to whole pixels
+uniform int   Reset;          // 1: no history at all (first frame, gap, resize)
 uniform float Keep;           // how much of the remembered field survives this frame (Bloom)
 
 layout( location = 0 ) out vec4 fieldOut;
 layout( location = 1 ) out vec4 infoOut;
+layout( location = 2 ) out vec4 pushOut;
+
+// A block unchanged for longer than this is a still picture, not a repeated
+// frame: 0.1 s is a 10 fps clip.
+const float kRepeatSeconds = 0.1;
+const float kIntervalDecay = 0.9;
 
 // A match must beat the zero vector by this much mean luma error (0..1) to
 // be taken: ~1/255, more than a compressed clip's shimmer amounts to.
@@ -104,50 +125,7 @@ void main()
 	ivec2 block  = ivec2( gl_FragCoord.xy );
 	vec2  centre = ( vec2( block ) + 0.5 ) * float( BlockSize );// px
 
-	// ---- 1. 1/16: 5 x 5 window, +-2 texels ----
-	ivec2 sc = ivec2( floor( centre / 16.0 ) );
-	float cw[ 25 ];
-	for( int i = 0; i < 25; ++i )
-		cw[ i ] = Fetch( SCur, sc + ivec2( i % 5 - 2, i / 5 - 2 ), SSize );
-	ivec2 coarse = ivec2( 0 );
-	float best   = 1e9;
-	for( int j = 0; j < 25; ++j )
-	{
-		ivec2 v   = ivec2( j % 5 - 2, j / 5 - 2 );
-		float sad = 0.0;
-		for( int i = 0; i < 25; ++i )
-			sad += abs( cw[ i ] - Fetch( SPrev, sc + ivec2( i % 5 - 2, i / 5 - 2 ) - v, SSize ) );
-		sad = sad / 25.0 + kDistanceCost * float( dot( v, v ) );
-		if( sad < best )
-		{
-			best   = sad;
-			coarse = v;
-		}
-	}
-
-	// ---- 2. 1/8: 4 x 4 window, +-2 texels around twice the coarse ----
-	ivec2 e0 = ivec2( floor( centre / 8.0 ) ) - ivec2( 2 );
-	float ce[ 16 ];
-	for( int i = 0; i < 16; ++i )
-		ce[ i ] = Fetch( ECur, e0 + ivec2( i % 4, i / 4 ), ESize );
-	ivec2 around = coarse * 2;
-	ivec2 middle = around;
-	best         = 1e9;
-	for( int j = 0; j < 25; ++j )
-	{
-		ivec2 v   = around + ivec2( j % 5 - 2, j / 5 - 2 );
-		float sad = 0.0;
-		for( int i = 0; i < 16; ++i )
-			sad += abs( ce[ i ] - Fetch( EPrev, e0 + ivec2( i % 4, i / 4 ) - v, ESize ) );
-		sad = sad / 16.0 + kDistanceCost * float( dot( v, v ) );
-		if( sad < best )
-		{
-			best   = sad;
-			middle = v;
-		}
-	}
-
-	// ---- 3. 1/4: the block itself, +-1 texel around twice that ----
+	// ---- The block at 1/4, and how well "did not move" explains it ----
 	int span = max( BlockSize / 4, kN );
 	stride   = span / kN;
 	// Centre the samples on the block: the first sits stride/2 in from its edge.
@@ -164,63 +142,164 @@ void main()
 		contrast += abs( cq[ i ] - mean );
 	contrast /= float( kN * kN );
 
-	float zeroSad  = FineSad( ivec2( 0 ) );
-	ivec2 fine     = ivec2( 0 );
-	float bestSad  = zeroSad;
-	float bestCost = zeroSad;
-	for( int j = 0; j < 9; ++j )
-	{
-		ivec2 v = middle * 2 + ivec2( j % 3 - 1, j / 3 - 1 );
-		if( v == ivec2( 0 ) )
-			continue;
-		float sad  = FineSad( v );
-		float cost = sad + kDistanceCost * float( dot( v, v ) );
-		if( cost < bestCost )
-		{
-			bestCost = cost;
-			bestSad  = sad;
-			fine     = v;
-		}
-	}
-
-	// ---- 4. Sub-texel: half, then quarter steps ----
-	// Run from the best whole-texel offset even when that is zero: a slow pan
-	// of 1-3 px per frame lives entirely inside one 1/4 texel.
-	vec2  v    = vec2( fine );
-	float vSad = bestSad;
-	float step = 0.5;
-	for( int level = 0; level < 2; ++level )
-	{
-		vec2 from = v;
-		for( int j = 0; j < 9; ++j )
-		{
-			if( j == 4 )
-				continue;
-			vec2  c   = from + vec2( float( j % 3 - 1 ), float( j / 3 - 1 ) ) * step;
-			float sad = SubSad( c );
-			if( sad < vSad )
-			{
-				vSad = sad;
-				v    = c;
-			}
-		}
-		step *= 0.5;
-	}
-
+	float zeroSad = FineSad( ivec2( 0 ) );
 	vec2  vector  = vec2( 0.0 );// px per frame
 	float matched = zeroSad;
-	if( vSad + kZeroMargin < zeroSad )
+
+	// A vector is only taken when it beats zero by kZeroMargin, and an error is
+	// never negative: a block that already matches this well keeps the zero
+	// vector whatever the search finds. Skipping it changes no result, and on
+	// still or black content it is nearly the whole pass.
+	if( zeroSad > kZeroMargin )
 	{
-		vector  = v * 4.0;
-		matched = vSad;
+		// ---- 1. 1/16: 5 x 5 window, +-2 texels ----
+		ivec2 sc = ivec2( floor( centre / 16.0 ) );
+		float cw[ 25 ];
+		for( int i = 0; i < 25; ++i )
+			cw[ i ] = Fetch( SCur, sc + ivec2( i % 5 - 2, i / 5 - 2 ), SSize );
+		ivec2 coarse = ivec2( 0 );
+		float best   = 1e9;
+		for( int j = 0; j < 25; ++j )
+		{
+			ivec2 v   = ivec2( j % 5 - 2, j / 5 - 2 );
+			float sad = 0.0;
+			for( int i = 0; i < 25; ++i )
+				sad += abs( cw[ i ] - Fetch( SPrev, sc + ivec2( i % 5 - 2, i / 5 - 2 ) - v, SSize ) );
+			sad = sad / 25.0 + kDistanceCost * float( dot( v, v ) );
+			if( sad < best )
+			{
+				best   = sad;
+				coarse = v;
+			}
+		}
+
+		// ---- 2. 1/8: 4 x 4 window, +-2 texels around twice the coarse ----
+		ivec2 e0 = ivec2( floor( centre / 8.0 ) ) - ivec2( 2 );
+		float ce[ 16 ];
+		for( int i = 0; i < 16; ++i )
+			ce[ i ] = Fetch( ECur, e0 + ivec2( i % 4, i / 4 ), ESize );
+		ivec2 around = coarse * 2;
+		ivec2 middle = around;
+		best         = 1e9;
+		for( int j = 0; j < 25; ++j )
+		{
+			ivec2 v   = around + ivec2( j % 5 - 2, j / 5 - 2 );
+			float sad = 0.0;
+			for( int i = 0; i < 16; ++i )
+				sad += abs( ce[ i ] - Fetch( EPrev, e0 + ivec2( i % 4, i / 4 ) - v, ESize ) );
+			sad = sad / 16.0 + kDistanceCost * float( dot( v, v ) );
+			if( sad < best )
+			{
+				best   = sad;
+				middle = v;
+			}
+		}
+
+		// ---- 3. 1/4: +-1 texel around twice that, over the block ----
+		ivec2 fine     = ivec2( 0 );
+		float bestSad  = zeroSad;
+		float bestCost = zeroSad;
+		for( int j = 0; j < 9; ++j )
+		{
+			ivec2 v = middle * 2 + ivec2( j % 3 - 1, j / 3 - 1 );
+			if( v == ivec2( 0 ) )
+				continue;
+			float sad  = FineSad( v );
+			float cost = sad + kDistanceCost * float( dot( v, v ) );
+			if( cost < bestCost )
+			{
+				bestCost = cost;
+				bestSad  = sad;
+				fine     = v;
+			}
+		}
+
+		// ---- 4. Sub-texel: half, then quarter steps ----
+		// Run from the best whole-texel offset even when that is zero: a slow pan
+		// of 1-3 px per frame lives entirely inside one 1/4 texel.
+		vec2  v    = vec2( fine );
+		float vSad = bestSad;
+		float step = 0.5;
+		for( int level = 0; level < 2; ++level )
+		{
+			vec2 from = v;
+			for( int j = 0; j < 9; ++j )
+			{
+				if( j == 4 )
+					continue;
+				vec2  c   = from + vec2( float( j % 3 - 1 ), float( j / 3 - 1 ) ) * step;
+				float sad = SubSad( c );
+				if( sad < vSad )
+				{
+					vSad = sad;
+					v    = c;
+				}
+			}
+			step *= 0.5;
+		}
+
+		if( vSad + kZeroMargin < zeroSad )
+		{
+			vector  = v * 4.0;
+			matched = vSad;
+		}
 	}
 
 	bool reliable   = matched <= kReliableShare * contrast + kReliableFloor;
-	vec2 velocity   = reliable ? vector * InvFrameSeconds : vec2( 0.0 );
-	vec2 remembered = texelFetch( FieldPrev, block, 0 ).xy * Keep;
+	vec4 memory     = texelFetch( FieldPrev, block, 0 );
+	vec2 remembered = memory.xy * Keep;
+
+	// An exact repeat (or a still block). Compression and grain never repeat
+	// exactly, a frame shown again does.
+	bool  still    = zeroSad < 1e-6;
+	float sinceNow = memory.z + FrameSeconds;
+	bool  repeats  = sinceNow < kRepeatSeconds;// recent enough to be the clip's own frame time
+	float interval = texelFetch( PushPrev, block, 0 ).z;// 0 = none seen yet
+	if( interval <= 0.0 || !repeats )
+	{
+		// Nothing of its own to go by (a shape entering a black block): the clip's
+		// frame time is the same everywhere, so take the neighbours'.
+		ivec2 last = textureSize( PushPrev, 0 ) - 1;
+		for( int i = 0; i < 9; ++i )
+			interval = max( interval, texelFetch( PushPrev, clamp( block + ivec2( i % 3 - 1, i / 3 - 1 ), ivec2( 0 ), last ), 0 ).z );
+	}
+	float held     = max( sinceNow, kIntervalDecay * interval );
+	float clipSeconds;
+	if( interval <= 0.0 )
+		clipSeconds = kRepeatSeconds;// the very first: too slow for one frame rather than too fast for good
+	else
+		clipSeconds = repeats ? held : interval;
+	clipSeconds = max( clipSeconds, 1.0 / 240.0 );
+	vec2  velocity = reliable ? vector / clipSeconds : vec2( 0.0 );
+
 	// Bloom: the remembered motion, fading by Keep, unless this frame's own
 	// motion is stronger -- new motion takes over at once, and when it stops
 	// the old keeps pushing (a mix() would make a long Bloom slow to start).
-	fieldOut = vec4( dot( velocity, velocity ) >= dot( remembered, remembered ) ? velocity : remembered, 0.0, 1.0 );
-	infoOut  = vec4( vector, matched, contrast );
+	// The margin only keeps an unchanged speed "own" through float rounding.
+	bool own   = dot( velocity, velocity ) >= 0.9998 * dot( remembered, remembered );
+	vec2 speed = own ? velocity : remembered;
+	vec2 push  = remembered * FrameSeconds * Amount;
+	if( own )
+	{
+		// The whole vector, less what Bloom already pushed while the clip's last
+		// frame repeated (never backwards).
+		push          = vector * Amount * ( reliable ? 1.0 : 0.0 );
+		float carried = repeats ? memory.w : 0.0;
+		float size    = length( remembered );
+		if( carried > 0.0 && size > 0.0 )
+		{
+			vec2 rest = push - remembered / size * carried;
+			push      = dot( rest, push ) > 0.0 ? rest : vec2( 0.0 );
+		}
+	}
+	if( Whole == 1 )
+		push = floor( push + 0.5 );// what the mosh pass will really do, so the count below is exact
+
+	float since = still ? min( sinceNow, kRepeatSeconds ) : 0.0;
+	float moved = still && repeats ? memory.w + length( push ) : 0.0;
+	if( Reset == 1 )
+		since = moved = interval = held = 0.0;
+	fieldOut    = vec4( speed, since, moved );
+	infoOut     = vec4( vector, matched, contrast );
+	pushOut     = vec4( push, still || !repeats ? interval : held, 1.0 );
 }

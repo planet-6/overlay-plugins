@@ -96,7 +96,7 @@ private:
 	// asks the driver (glGetUniformLocation) on every call. Indexed by the U_*
 	// enums in the .cpp.
 	GLint lumaUniforms[ 4 ]   = {};
-	GLint motionUniforms[ 6 ] = {};
+	GLint motionUniforms[ 9 ] = {};
 	GLint cutUniforms[ 2 ]    = {};
 	GLint moshUniforms[ 12 ]  = {};
 	GLint outputUniforms[ 2 ] = {};
@@ -119,9 +119,10 @@ private:
 	int    qWidth = 0, qHeight = 0, eWidth = 0, eHeight = 0, sWidth = 0, sHeight = 0;
 
 	// Per-block buffers (resize and Block Size change only).
-	GLuint field[ 2 ]      = { 0, 0 };// RG32F, px per second: the remembered motion (Bloom)
+	GLuint field[ 2 ]      = { 0, 0 };// RGBA32F: the remembered motion (Bloom), px per second, + frame-repeat count
+	GLuint push[ 2 ]       = { 0, 0 };// RGBA32F: px to push each block by this frame, and the clip's frame time
 	GLuint infoTexture     = 0;       // RGBA16F: raw vector px/frame, match error, zero error
-	GLuint motionFbo[ 2 ]  = { 0, 0 };// field[ i ] + info, MRT
+	GLuint motionFbo[ 2 ]  = { 0, 0 };// field[ i ] + info + push[ i ], MRT
 	int    currentField    = 0;
 	int    blocksX = 0, blocksY = 0, blockSizeInUse = 0;
 

@@ -18,7 +18,7 @@ The effect does what a decoder of such a file does, live:
 
 ```
 vectors  = block matching of this frame against the last (GPU, per macroblock)
-mosh(p)  = lastOutput( p - field * dt * Amount )
+mosh(p)  = lastOutput( p - push )                           // vector (or Bloom's memory * dt) * Amount
          + Bleed * ( this(p) - last( p - vector ) )          // the residual
 ```
 
@@ -43,8 +43,9 @@ Per frame, all on the GPU, nothing read back:
    exhaustive ±2 texels at 1/16 (±32 px, 5×5 window) → ±2 at 1/8 → ±1 at 1/4
    over the block → half- and quarter-texel steps on the bilinear 1/4 level
    (1 px). Zero vector preferred unless clearly better (an encoder's skip
-   block). Writes the **field** (RG32F, px per *second*, ping-pong: Bloom's
-   memory) and the **info** (RGBA16F: raw vector px/frame, best-match error,
+   block). Writes the **field** (RGBA32F, px per *second*, ping-pong: Bloom's
+   memory, plus the frame-repeat count), the **push** (RGBA32F, px this frame,
+   plus the clip's frame time, ping-pong) and the **info** (RGBA16F: raw vector px/frame, best-match error,
    block contrast).
 3. **Cut detector** (`datamosh_cut.frag`, 1×1): share of non-flat blocks whose
    best match is not well under their own contrast, on a 12×12 lattice.
@@ -129,7 +130,20 @@ Arena calls `SetBeatInfo` and whether `barPhase` is 0..1 per bar is the open
 - **Zero vector preferred** by 0.004 mean luma error, and a tiny distance cost
   breaks ties towards short vectors: a still clip with ±1/255 sensor noise
   gets exactly 0 everywhere (tested), so it never crawls.
-- **The field is in px per second** (RG32F), so a remembered (Bloom) field
+- **A clip slower than the host shows frames twice** (found 2026-12-02): its
+  vector belongs to several host frames, and Bloom keeps pushing on the
+  repeats. Divided by one host frame, Bloom 100 ran 2× too fast at 30 fps,
+  2.5× at 25, 4× at 15. Now the speed is vector / time since the block last
+  changed (an exact repeat, under 0.1 s), the px Bloom pushed on the repeats
+  come off the next vector, and the longest recent interval is used because
+  24/25 fps alternate 2 and 3 host frames. A block with no interval of its own
+  takes its neighbours'. Within about 8 % at 24 and 25 fps, exact at 30 and 15.
+  Bloom 0 was never affected.
+- **16-bit input** (found 2026-12-02): the history was a difference from the
+  full-precision input but added back to the RGBA8 clip copy, so a still clip
+  drifted 8 % in two seconds. Both sides use `Clip8` now (mosh and output
+  shader have the same line); no extra VRAM.
+- **The field is in px per second** (RGBA32F), so a remembered (Bloom) field
   moves the same distance per second at 30, 60 or 144 fps. The residual uses
   the raw per-frame vector, not the bloomed one — it is the encoder's residual.
 - **Blocks mode rounds the push to whole pixels**: a texel-exact copy, so the
@@ -168,7 +182,8 @@ FBO bound with **blend left on** (must stay on), a 320×180 picture in a padded
 `SetClockForTests`. The per-block estimate is read back by the test
 (`InfoTextureForTests()`), never by the plugin.
 
-140 checks: MoshMath (units, BPM, reset, Heal survival = 1/e at 24/60/144 fps,
+146 checks: a still 16-bit and half-float clip without an I-frame, and Bloom 100
+on a 60 / 30 / 25 / 15 fps clip; MoshMath (units, BPM, reset, Heal survival = 1/e at 24/60/144 fps,
 Bloom per-second invariance, Refresh at 30/60/144 fps / frames / beats, the
 bar-phase grid firing on the exact wrap frame, backwards jumps, unit switch);
 parameter types, defaults in real units, labels per unit, clamping, NaN,
@@ -226,6 +241,23 @@ floor for this design; the motion search itself is a fifth of it.
 early-out (one pass); uniform locations cached; one FBO per target; host
 state saved/restored once; no per-frame allocation (buffers on resize /
 Block Size change only); no mipmaps; no CPU↔GPU sync on the render path.
+
+**Optimisation review (2026-12-02, second pass):** old and new interleaved in
+one process, isolated frames, output byte-identical in every setup. p10 ms, on
+a busy GPU (so compare the pairs, not with the table above):
+
+| | old | new |
+|---|---|---|
+| 1920×1080 defaults, everything moving | 1.48 | 1.40 |
+| 1920×1080 shapes on black | 1.53 | 1.02 |
+| 2048×768 defaults, everything moving | 1.32 | 1.16 |
+| 2048×768 shapes on black | 1.32 | 0.84 |
+
+- The motion pass skips the search for a block the zero vector already matches
+  within `kZeroMargin` (nothing can beat it by the margin, so the result is the
+  same). Free on moving content, most of the pass on still or black content.
+- `BindTarget` clears each target, so the tile-based GPU does not load its old
+  contents (about 7 %). Noise floor of the method, old against old: ~3 %.
 
 **Deliberately NOT optimised:** history at full resolution in RGBA16F (the
 output IS the history; 8 bits would band and stall); the separate clean-clip
