@@ -83,6 +83,15 @@ void main()
 	float j  = Jitter * ( 2.0 * LineHash( g.y, 2u ) - 1.0 );
 	float lo = Low + j;
 	float hi = High + j;
+	// A slider at its end means everything on that side: without this the jitter
+	// made pure white (High 1) and pure black (Low 0) walls on half the lines.
+	if( Low <= High )
+	{
+		if( Low <= 0.0 )
+			lo = -1.0;
+		if( High >= 1.0 )
+			hi = 2.0;
+	}
 	int   u  = 4 * g.x;
 	fragColor = vec4( KeyAt( u, g.y, lo, hi ), KeyAt( u + 1, g.y, lo, hi ),
 	                  KeyAt( u + 2, g.y, lo, hi ), KeyAt( u + 3, g.y, lo, hi ) );

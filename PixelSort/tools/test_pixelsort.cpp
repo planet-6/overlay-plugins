@@ -657,7 +657,12 @@ SpanReport CheckSpans( const Harness& h, const Settings& s )
 	for( int v = 0; v < geo.workHeight; ++v )
 	{
 		const float jitter = sortmath::ThresholdJitter( v, rnd );
-		const float lo = s.low + jitter, hi = s.high + jitter;
+		float       lo = s.low + jitter, hi = s.high + jitter;
+		if( s.low <= s.high )// an end of the slider is never jittered (pixelsort_key.frag)
+		{
+			lo = s.low <= 0.0f ? -1.0f : lo;
+			hi = s.high >= 1.0f ? 2.0f : hi;
+		}
 		std::vector< int > where( geo.workWidth, -1 );// GL pixel index
 		std::vector< int > state( geo.workWidth, Outside );
 		bool               anyUncertain = false;
@@ -785,6 +790,37 @@ static void TestPlugin()
 	CHECK( h.plugin.ParamLabelForTests( P_SETTLE ) == "Settle (beats)" );
 	h.Set( P_UNIT, 0.0f );
 	CHECK( h.plugin.ParamLabelForTests( P_SETTLE ) == "Settle (frames)" );
+	h.Apply( defaults );
+
+	// -- A band slider at its end is not jittered: at the defaults (High 1,
+	//    Randomness 50) pure white is keyed on every line, and with Low 0 so is
+	//    pure black. A bar of it above grey noise must be sorted away. --
+	for( const bool white : { true, false } )
+	{
+		Picture bar = land;
+		for( int y = 0; y < 180; ++y )
+			for( int x = 0; x < 320; ++x )
+			{
+				const float g         = y >= 80 && y < 100 ? ( white ? 1.0f : 0.0f ) : 0.5f + 0.25f * static_cast< float >( ( x * 37 + y * 101 ) % 64 ) / 64.0f;
+				bar.px[ y * 320 + x ] = Rgba{ g, g, g, 1.0f };
+			}
+		h.Apply( defaults );
+		h.Set( P_LENGTH, 1024.0f );
+		if( !white )
+			h.Set( P_LOW, 0.0f );
+		h.Frame( bar );
+		int kept = 0;
+		for( int x = 0; x < 320; ++x )
+		{
+			bool same = true;
+			for( int y = 80; y < 100; ++y )// GL rows: the bar is symmetric about the middle
+				same = same && std::memcmp( h.Out( x, y ), h.In( x, y ), 4 ) == 0;
+			kept += same;
+		}
+		// A line whose cell happens to end at the bar keeps it; half of all lines did.
+		std::printf( "  %s bar at the band's end: %d of 320 lines kept it\n", white ? "white" : "black", kept );
+		CHECK( kept <= 16 );
+	}
 	h.Apply( defaults );
 
 	// -- The default look: every span sorted, everything else untouched --

@@ -78,6 +78,14 @@ void main()
 	int   u0 = 4 * g.x;
 	int   cellStart, cellEnd;
 	CellBounds( v, u0, cellStart, cellEnd );
+	// Four walls (outside the band, or the empty corners of a turned work space)
+	// stay put: their own composite at their own position, nothing to rank.
+	if( all( lessThan( texelFetch( KeyTexture, g, 0 ), vec4( 0.0 ) ) ) )
+	{
+		uvec4 pos = uvec4( u0 - cellStart ) + uvec4( 0u, 1u, 2u, 3u );
+		packedOut = Final != 0 ? uvec4( PackState( 0.0, 0.0 ) ) : ( pos << 21u ) | pos;
+		return;
+	}
 	int runBase = cellStart + ( ( u0 - cellStart ) / 16 ) * 16;
 	int runEnd  = min( runBase + 16, cellEnd );
 	int t0      = runBase >> 2;

@@ -86,7 +86,7 @@ current keys. Consequences, all deliberate:
 | 4 | Angle | 0 – 360 ° | 90 | clockwise from right: 0 right, 90 down, 180 left, 270 up |
 | 5 | Reverse | on / off (`FF_TYPE_BOOLEAN`, SlitScan's precedent) | off | descending; ties keep their order |
 | 6 | Length | 8 – 1024 px | 256 | the longest streak (cell length, rounded to 4) |
-| 7 | Randomness | 0 – 100 % | 50 | per line: cells up to 75 % shorter, band moved by up to ±0.05 |
+| 7 | Randomness | 0 – 100 % | 50 | per line: cells up to 75 % shorter, band moved by up to ±0.05, except an end at 0 or 1 (that side is open) |
 | 8 | Feather | 0 – 64 px | 0 | fades the sorted result into the input over the span's last pixels |
 | 9 | Mode | Sort / Progressive | Sort | |
 | 10 | Settle (unit) | 0 – 16 | 2 | Progressive: time for a Length-long span to sort fully; 0 = at once. Label follows Unit; hidden in Sort |
@@ -122,6 +122,9 @@ Envelope precedent); they keep their values.
   the cell maths exist in GLSL (`pixelsort_common.glsl`) and C++
   (`SortMath.cpp`) and must agree; the test checks the GPU's spans against
   the C++ copy.
+- **A band slider at its end is open on that side** (found 2026-12-02): the
+  line jitter moved High 1 down on half the lines, so at the defaults pure
+  white was a wall there (and pure black at Low 0). Not for an inverted band.
 - **Keys are 11-bit integers** (0..2047), exact in half float and in the
   composite, and the *same* in both modes, which is why Progressive converges
   to exactly the Sort output.
@@ -155,7 +158,7 @@ Envelope precedent); they keep their values.
 `tools/run_tests.sh` builds `tools/test_pixelsort.cpp` against the real
 `PixelSortPlugin` and its real shaders in an offscreen CGL 4.1 context: a host
 FBO bound with blending left on, a picture inside a larger magenta-padded
-texture, time driven by `SetClockForTests`. **274 checks**:
+texture, time driven by `SetClockForTests`. **276 checks**:
 
 - SortMath: units, BPM, settle fractions, phases per frame at 24/30/60/144
   fps, geometry (exact at 0/90/180/270, inside the allocation at any angle),
@@ -207,11 +210,31 @@ the Release bundle).
 | Progressive, Settle 2 s (~2 phases, 1 pass) | 0.7 (0.6) | 0.6 (0.5) |
 | Progressive at the 32-phase cap (4 passes) | 1.6–1.7 (1.5) | 1.5 (1.3–1.4) |
 
-The cost does not depend on the picture (nothing in band ≈ all one band).
 Per merge pass ~0.17 ms at 1080p; the merge path's binary search is not the
 bottleneck (Length 1024's longer searches cost almost the same per pass).
 History at the default, same machine: rank count 3.1 ms → float merge sort
 2.1 → vectorised init 1.8 → packed uints 1.3–1.5 (p10).
+
+**Optimisation review (2026-12-02, second pass):** init, merge and step return
+early for a texel of four walls -- a wall never moves, so its value is already
+final (the shaders say why it is exact). Old and new interleaved in one
+process, output byte-identical in every setup. p10 ms, on a busy GPU (compare
+the pairs, not with the table above):
+
+| | old | new |
+|---|---|---|
+| 1920×1080 defaults, full picture in band | 2.07 | 2.01 |
+| 1920×1080 shapes on black | 2.01 | 1.25 |
+| 1920×1080 45° (empty corners are walls) | 4.21 | 3.09 |
+| 2048×768 shapes on black | 1.54 | 0.93 |
+| 2048×768 45° | 2.91 | 2.15 |
+| 2048×768 Progressive at the cap, shapes on black | 1.86 | 0.96 |
+
+So the cost now DOES depend on the picture: what is outside the band is cheap.
+Tried and dropped: skipping a merge whose two runs are already in order (two
+more fetches everywhere; 5-15 % slower on full pictures), and clearing each
+target before its pass, which helps Mosh (the textures here are
+allocated at the diagonal, so a clear costs more than it saves: 3-15 % slower).
 
 **Not done, deliberately:** a half-resolution work space (would halve every
 pass but resample the pixels, and a pixel sort's whole point is moving exact

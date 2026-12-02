@@ -7,7 +7,7 @@
 // break and the order is the stable sort.
 //
 // log2( Length / 16 ) passes in all: 4 for the default 256. The cost per pass
-// does not depend on the picture, unlike a rank count, which is quadratic in
+// does not grow with the span length (walls are skipped early), unlike a rank count, which is quadratic in
 // the span length (CLAUDE.md, Performance, has the numbers). The last pass
 // (Final) writes State format for the output pass.
 uniform usampler2D SortTexture;
@@ -50,6 +50,16 @@ void main()
 	int u0     = 4 * g.x;
 	int cellStart, cellEnd;
 	CellBounds( gV, u0, cellStart, cellEnd );
+	// Four values already alone in their own place (walls): the composite says
+	// "my span starts here" with key 0, and exactly the values of earlier
+	// positions are smaller, so no pass ever moves them. No search, no merge.
+	uvec4 pos = uvec4( u0 - cellStart ) + uvec4( 0u, 1u, 2u, 3u );
+	uvec4 own = texelFetch( SortTexture, g, 0 );
+	if( own == ( ( pos << 21u ) | pos ) )
+	{
+		packedOut = Final != 0 ? uvec4( PackState( 0.0, 0.0 ) ) : own;
+		return;
+	}
 	int m        = RunLength;
 	int pairBase = cellStart + ( ( u0 - cellStart ) / ( 2 * m ) ) * ( 2 * m );
 	int aEnd     = min( pairBase + m, cellEnd );

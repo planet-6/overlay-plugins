@@ -92,6 +92,12 @@ void main()
 	int   u0 = 4 * g.x;
 	int   cellStart, cellEnd;
 	CellBounds( v, u0, cellStart, cellEnd );
+	uvec4 own = texelFetch( StateTexture, g, 0 );
+	if( own == uvec4( 1024u ) )// four walls (offset 0, key -1): they never move
+	{
+		packedOut = own;
+		return;
+	}
 	Load( g.x - 2, v, cellStart, cellEnd, K0, S0 );
 	Load( g.x - 1, v, cellStart, cellEnd, K1, S1 );
 	Load( g.x, v, cellStart, cellEnd, K2, S2 );
