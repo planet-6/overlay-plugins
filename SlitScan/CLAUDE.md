@@ -281,6 +281,31 @@ removing the `glGetIntegerv` / `glIsEnabled` calls that save the host's
 viewport, blend and FBO (they are what restores the host's state); a cheaper
 Luma path (its cost is the content's incoherence, not the code).
 
+**4K pass (2026-12-13), output bit-identical** (22 scenario outputs at
+1920×1080 and 3840×2160, incl. two Quality migrations, and all 10 test
+snapshots compared byte for byte with the previous build). The output pass
+no longer reads the live input up front: it is fetched only for Luma, for
+Mix < 100 % or with no history, and otherwise just in the age-0 pixels
+(`textureLod`, non-uniform flow; level 0 is what `texture()` read).
+`mix( live, c, 1.0 )` is exactly `c`. GPU ms, median of 3 alternating
+rounds: 3840×2160 default 1.22 → 1.07, Q 100 Angle 1.44 → 1.26, Radius
+Q 50 1.11 → 0.98, Luma unchanged (2.9); 1920×1080 default 0.27 → 0.24.
+`test_slitscan perf WxH ...` measures any size (e.g. 3840x2160).
+
+At 4K the 1 GiB budget is what shapes the history: Quality 75 stores
+2880×1620 (18.7 MB a frame), so the default 1 s at 60 fps (68 frames
+needed) is capped at 57 frames, ~0.95 s, compressed onto them; Quality 100
+holds 32 frames (~0.5 s); Quality 50 holds the full 68 (538 MB). Delay 16 s
+at 60 fps would need 1058 frames: 19.7 GB at Quality 75, 35 GB at 100.
+A Quality change allocates the new chunks before the old ones are freed
+(`ReplaceStorage` blits frame by frame), so the transient peak is old + new,
+up to ~2 GiB per instance at 4K. Tried 2026-12-13 and dropped: freeing old
+chunks that hold no kept frame before allocating, and each old chunk right
+after its last blit (with `glFlush`, and with `glFinish`). Output identical,
+but the 4K process peak did not move (2.46 → 2.39 GB when a whole chunk was
+older than the new Delay, 3.11 → 3.13 GB otherwise): Apple's driver returns
+the memory later, not when the texture is deleted.
+
 ## Overlap with Arena
 
 Checked against the installed Arena (strings in the binary, `plugins/wire/`,

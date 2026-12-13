@@ -244,6 +244,16 @@ more fetches everywhere; 5-15 % slower on full pictures), and clearing each
 target before its pass, which helps Mosh (the textures here are
 allocated at the diagonal, so a clear costs more than it saves: 3-15 % slower).
 
+**4K review (2026-12-13), nothing kept.** At 3840×2160 the default costs
+~4.5 ms (Length 8 1.9, Length 1024 5.9, 45° 7.5); each merge pass ~0.65 ms,
+about 1.6× a plain copy of the same bytes. Tried, both bit-identical
+(51 scenario outputs at three sizes):
+- Final pass into an RGBA16UI target (Sort mode's State has key 0, 12 bits):
+  4K default 4.55 → 4.39 ms, 1080p 1.17 → 1.10, no gain at 45° or 0°, for
+  +39 MB VRAM at 4K (+10 MB at 1080p, a fifth more). Not worth the memory.
+- Init runs of 32 instead of 16 (one merge pass fewer): the init pass alone
+  went from ~1.9 to ~3.1 ms at 4K (Length 8), more than the merge it saves.
+
 **Not done, deliberately:** a half-resolution work space (would halve every
 pass but resample the pixels, and a pixel sort's whole point is moving exact
 pixels); free angles at the axis-aligned price (would need a rotated copy of

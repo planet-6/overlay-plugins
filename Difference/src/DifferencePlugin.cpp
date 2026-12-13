@@ -76,9 +76,23 @@ GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum type )
 class OffscreenTarget
 {
 public:
+	// FBO z že pripetimi cilji (in nastavljenim glDrawBuffers), pripetimi ob
+	// alokaciji: na sličico nič pripenjanja in odpenjanja.
+	OffscreenTarget( GLuint fixedFbo, int width, int height ) :
+		fboScope( fixedFbo, ScopedFBOBinding::RB_REVERT ),
+		hasSecond( false ),
+		attached( false )
+	{
+		glGetIntegerv( GL_VIEWPORT, savedViewport );
+		blendWasOn = glIsEnabled( GL_BLEND );
+		if( blendWasOn )
+			glDisable( GL_BLEND );
+		glViewport( 0, 0, width, height );
+	}
 	OffscreenTarget( GLuint fbo, GLuint texture, int width, int height, GLuint second = 0 ) :
 		fboScope( fbo, ScopedFBOBinding::RB_REVERT ),
-		hasSecond( second != 0 )
+		hasSecond( second != 0 ),
+		attached( true )
 	{
 		glGetIntegerv( GL_VIEWPORT, savedViewport );
 		blendWasOn = glIsEnabled( GL_BLEND );
@@ -101,7 +115,8 @@ public:
 			glDrawBuffers( 1, &first );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0 );
 		}
-		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+		if( attached )
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
 		fboScope.EndScope();
 		glViewport( savedViewport[ 0 ], savedViewport[ 1 ], savedViewport[ 2 ], savedViewport[ 3 ] );
 		if( blendWasOn )
@@ -111,6 +126,7 @@ public:
 private:
 	ScopedFBOBinding fboScope;
 	bool             hasSecond;
+	bool             attached;
 	GLint            savedViewport[ 4 ] = { 0, 0, 0, 0 };
 	GLboolean        blendWasOn         = GL_FALSE;
 };
@@ -283,6 +299,11 @@ FFResult DifferencePlugin::InitGL( const FFGLViewportStruct* vp )
 		accumLoc.keep      = accumShader.FindUniform( "Keep" );
 	}
 	{
+		ScopedShaderBinding bind( copyShader.GetGLID() );
+		copyShader.Set( "InputTexture", 0 );
+		copyLoc.maxUV = copyShader.FindUniform( "MaxUV" );
+	}
+	{
 		ScopedShaderBinding bind( outputShader.GetGLID() );
 		outputShader.Set( "InputTexture", 0 );
 		outputShader.Set( "TrailTexture", 1 );
@@ -312,11 +333,18 @@ bool DifferencePlugin::EnsureBuffers( int width, int height )
 	bufferHeight = height;
 	needReset    = true;
 
-	// Enkraten pregled ob (re)alokaciji, nikoli na sličico: FBO z obema
-	// izhodoma, kot ga uporablja prehod sledi. Nepopoln bi tiho risal nikamor.
+	// Vsak ping-pong cilj prehoda sledi ima svoj FBO z obema izhodoma,
+	// pripetima enkrat tukaj. Enkraten pregled ob (re)alokaciji, nikoli na
+	// sličico: nepopoln FBO bi tiho risal nikamor.
+	glGenFramebuffers( 2, trailFbo );
+	for( int i = 0; i < 2; ++i )
 	{
-		OffscreenTarget target( fbo, trail[ 0 ], width, height, previous[ 0 ] );
-		const GLenum    status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
+		ScopedFBOBinding bind( trailFbo[ i ], ScopedFBOBinding::RB_REVERT );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, trail[ i ], 0 );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, previous[ i ], 0 );
+		const GLenum both[ 2 ] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+		glDrawBuffers( 2, both );
+		const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
 		if( status != GL_FRAMEBUFFER_COMPLETE )
 		{
 			char warn[ 128 ];
@@ -333,6 +361,10 @@ bool DifferencePlugin::EnsureBuffers( int width, int height )
 
 void DifferencePlugin::ReleaseBuffers()
 {
+	if( trailFbo[ 0 ] != 0 )
+		glDeleteFramebuffers( 2, trailFbo );
+	trailFbo[ 0 ] = 0;
+	trailFbo[ 1 ] = 0;
 	glDeleteTextures( 2, previous );
 	glDeleteTextures( 2, trail );
 	previous[ 0 ] = 0;
@@ -404,8 +436,7 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		ScopedShaderBinding     shaderBinding( copyShader.GetGLID() );
 		ScopedSamplerActivation activateSampler( 0 );
 		Scoped2DTextureBinding  textureBinding( input.Handle );
-		copyShader.Set( "InputTexture", 0 );
-		copyShader.Set( "MaxUV", maxUV.s, maxUV.t );
+		glUniform2f( copyLoc.maxUV, maxUV.s, maxUV.t );
 		quad.Draw();
 	}
 
@@ -417,7 +448,12 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const int next = 1 - current;
 	if( !bypass )
 	{
-		OffscreenTarget     target( fbo, trail[ next ], bufferWidth, bufferHeight, previous[ next ] );
+		OffscreenTarget target( trailFbo[ next ], bufferWidth, bufferHeight );
+		// Prehod prepiše vsak piksel obeh ciljev, zato je njuna stara vsebina
+		// odveč: glClear pove ploščičnemu GPU, naj je ne nalaga iz pomnilnika
+		// (sicer prebere 12 bajtov na piksel za nič). Barva brisanja je vseeno
+		// katera, zato gostiteljeve ne spreminjamo.
+		glClear( GL_COLOR_BUFFER_BIT );
 		ScopedShaderBinding shaderBinding( accumShader.GetGLID() );
 
 		ScopedSamplerActivation activate0( 0 );
@@ -438,6 +474,18 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	}
 
 	// ---- 2. Output, into whatever the host has bound ----
+	if( bypass )
+	{
+		// Mix 0: izhodni shader bi vrnil mix( vhod, ..., 0 ) = vhod, a pri tem
+		// prebral še celo RGBA16F sled (8 bajtov na piksel, pri 4K ~0.5 ms).
+		// Kopija vhoda da iste bajte brez tega branja.
+		ScopedShaderBinding     shaderBinding( copyShader.GetGLID() );
+		ScopedSamplerActivation activate0( 0 );
+		Scoped2DTextureBinding  bind0( input.Handle );
+		glUniform2f( copyLoc.maxUV, maxUV.s, maxUV.t );
+		quad.Draw();
+	}
+	else
 	{
 		ScopedShaderBinding shaderBinding( outputShader.GetGLID() );
 

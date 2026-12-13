@@ -69,10 +69,13 @@ vec4 SampleHistory( int chunk, float layer, vec2 p )
 	return textureLod( Ring9, c, 0.0 );
 }
 
-vec4 FrameAtAge( int age, vec4 live, vec2 p )
+// haveLive: zivi vhod je ze prebran (glej main). Sicer se prebere le tu, za
+// piksle starosti 0; textureLod, ker je to neenoten tok (vhod nima mipmap,
+// zato je raven 0 natanko to, kar bi prebral texture()).
+vec4 FrameAtAge( int age, vec4 live, bool haveLive, vec2 p )
 {
 	if( age <= 0 || HistoryFrames <= 1 )
-		return live;
+		return haveLive ? live : textureLod( InputTexture, p * MaxUV, 0.0 );
 	int pos = RingHead - min( age, HistoryFrames - 1 );
 	if( pos < 0 )
 		pos += RingLength;
@@ -118,7 +121,11 @@ void main()
 	// edge would read the padding (Difference's trap).
 	vec2 halfTexel = 0.5 / PictureSize;
 	vec2 p         = clamp( uv, halfTexel, vec2( 1.0 ) - halfTexel );
-	vec4 live      = texture( InputTexture, p * MaxUV );
+	// Zivi vhod je potreben za Luma, za Mix pod 100 % in brez zgodovine; sicer
+	// le v pikslih starosti 0 (FrameAtAge). Pri Mix 100 je mix( live, c, 1.0 )
+	// natanko c, zato ga ne beremo vnaprej: pri 4K 33 MB manj branja na sliko.
+	bool haveLive  = MapMode == 4 || Mix < 1.0 || HistoryFrames <= 1;
+	vec4 live      = haveLive ? textureLod( InputTexture, p * MaxUV, 0.0 ) : vec4( 0.0 );
 
 	// ---- The map, reshaped (slit::ShapeFraction) ----
 	float f = MapFraction( p, live );
@@ -141,11 +148,11 @@ void main()
 	// ---- Cross-fade the two neighbouring frames ----
 	int   whole = int( floor( age ) );
 	float t     = age - float( whole );
-	vec4  c     = FrameAtAge( whole, live, p );
+	vec4  c     = FrameAtAge( whole, live, haveLive, p );
 	if( t > 1.0 / 512.0 )
-		c = mix( c, FrameAtAge( whole + 1, live, p ), t );
+		c = mix( c, FrameAtAge( whole + 1, live, haveLive, p ), t );
 
 	// Textures are premultiplied, and so is every frame in the history: a
 	// straight mix of premultiplied colours is the correct blend.
-	fragColor = mix( live, c, Mix );
+	fragColor = haveLive ? mix( live, c, Mix ) : c;
 }

@@ -64,6 +64,13 @@ float ValueNoise( vec2 p, int seed )
 void main()
 {
 	vec4 source = texture( InputTexture, uv * MaxUV );
+	if( Mix <= 0.0 )
+	{
+		// Mix 0: mix( source, ..., 0 ) je source, zato ostalega (svetlost,
+		// paleta, šum) sploh ne računamo. Enotna veja: isti bajti, manj dela.
+		fragColor = source;
+		return;
+	}
 
 	// The same ( luma * a, a ) the luma pass would have stored, taken from the
 	// input sample this pass reads anyway when there is nothing to blur.

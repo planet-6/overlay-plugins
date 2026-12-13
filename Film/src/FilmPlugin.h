@@ -101,7 +101,16 @@ private:
 		GLint grainSigma, grainSize, grainColor, grainSeed, mix;
 	} outputLoc = {};
 
-	GLuint fbo        = 0;
+	// En FBO na nabor ciljev, teksture pripete ob alokaciji. Prehod svetlih
+	// delov: highlightFbo[ n ] = trail[ n ], currentHighlights, down[ 0 ] na
+	// izhodih 0..2 (Trails in Glow/Halation); trailsOnlyFbo[ n ] le prva dva;
+	// bloomOnlyFbo le down[ 0 ] na izhodu 2. trailClearFbo[ n ] = trail[ n ].
+	GLuint                highlightFbo[ 2 ]  = { 0, 0 };
+	GLuint                trailsOnlyFbo[ 2 ] = { 0, 0 };
+	GLuint                trailClearFbo[ 2 ] = { 0, 0 };
+	GLuint                bloomOnlyFbo       = 0;
+	std::vector< GLuint > downFbo;// downFbo[ k ] za k >= 1
+	std::vector< GLuint > upFbo;  // upFbo[ k ], kjer up[ k ] obstaja
 	GLuint trail[ 2 ] = { 0, 0 };// ping-pong, half resolution, RGBA16F: an 8-bit trail stalls when x * 0.97 rounds back to x
 	GLuint currentHighlights = 0;// this frame's highlights, half resolution: what the trail is compared against
 	int    current    = 0;       // which trail[] holds the latest result

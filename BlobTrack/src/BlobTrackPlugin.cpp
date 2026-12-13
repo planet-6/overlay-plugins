@@ -201,9 +201,11 @@ enum
 	UO_COLOR,
 	UO_DIM,
 	UO_MIX,
-	UO_HAS_OVERLAY
+	UO_HAS_OVERLAY,
+	UO_OVERLAY_BOX,
+	UO_OVERLAY_SIZE
 };
-const char* const kOutputNames[] = { "InputTexture", "OverlayTexture", "MaxUV", "Background", "FillMode", "Color", "Dim", "Mix", "HasOverlay" };
+const char* const kOutputNames[] = { "InputTexture", "OverlayTexture", "MaxUV", "Background", "FillMode", "Color", "Dim", "Mix", "HasOverlay", "OverlayBox", "OverlaySize" };
 
 template< int N >
 void LoadLocations( GLint ( &loc )[ N ], const ffglex::FFGLShader& shader, const char* const ( &names )[ N ] )
@@ -241,6 +243,7 @@ public:
 		blend     = glIsEnabled( GL_BLEND );
 		cullFace  = glIsEnabled( GL_CULL_FACE );
 		scissor   = glIsEnabled( GL_SCISSOR_TEST );
+		glGetIntegerv( GL_SCISSOR_BOX, scissorBox );
 		glGetBooleanv( GL_COLOR_WRITEMASK, colorMask );
 		glGetIntegerv( GL_BLEND_SRC_RGB, &blendSrcRgb );
 		glGetIntegerv( GL_BLEND_DST_RGB, &blendDstRgb );
@@ -277,6 +280,7 @@ public:
 		Toggle( GL_BLEND, blend );
 		Toggle( GL_CULL_FACE, cullFace );
 		Toggle( GL_SCISSOR_TEST, scissor );
+		glScissor( scissorBox[ 0 ], scissorBox[ 1 ], scissorBox[ 2 ], scissorBox[ 3 ] );
 		glColorMask( colorMask[ 0 ], colorMask[ 1 ], colorMask[ 2 ], colorMask[ 3 ] );
 		glBlendFuncSeparate( static_cast< GLenum >( blendSrcRgb ), static_cast< GLenum >( blendDstRgb ),
 		                     static_cast< GLenum >( blendSrcAlpha ), static_cast< GLenum >( blendDstAlpha ) );
@@ -298,6 +302,7 @@ private:
 	GLint     textures[ kUnits ] = { 0, 0 };
 	GLint     drawFbo = 0, readFbo = 0;
 	GLint     viewport[ 4 ] = { 0, 0, 0, 0 };
+	GLint     scissorBox[ 4 ] = { 0, 0, 0, 0 };
 	GLboolean depthTest = GL_FALSE, blend = GL_FALSE, cullFace = GL_FALSE, scissor = GL_FALSE;
 	GLboolean colorMask[ 4 ] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
 	GLint     blendSrcRgb = GL_ONE, blendDstRgb = GL_ZERO, blendSrcAlpha = GL_ONE, blendDstAlpha = GL_ZERO;
@@ -643,7 +648,7 @@ FFResult BlobTrackPlugin::InitGL( const FFGLViewportStruct* vp )
 }
 
 // Render thread only, like everything that owns GL objects or tracker state.
-bool BlobTrackPlugin::EnsureBuffers( int maskW, int maskH, int outW, int outH )
+bool BlobTrackPlugin::EnsureBuffers( int maskW, int maskH, int outW, int outH, bool halo )
 {
 	if( maskW <= 0 || maskH <= 0 || outW <= 0 || outH <= 0 )
 		return false;
@@ -695,11 +700,17 @@ bool BlobTrackPlugin::EnsureBuffers( int maskW, int maskH, int outW, int outH )
 		FFGLLog::LogToHost( buf );
 	}
 
-	if( outW != outWidth || outH != outHeight || overlayTex == 0 )
+	// Brez napisov ni nobenega znaka (kind 2), ki edini piše modri kanal
+	// (obrobo napisov): ta je tedaj povsod točno 0, in RG8 (ki ga bere kot 0)
+	// da iste bajte s pol manj pomnilnika in prometa. Ob vklopu ali izklopu
+	// napisov se pokrivni buffer naredi znova v pravem formatu.
+	if( outW != outWidth || outH != outHeight || overlayTex == 0 || halo != overlayHalo )
 	{
 		if( overlayTex != 0 )
 			glDeleteTextures( 1, &overlayTex );
-		overlayTex = MakeTexture( outW, outH, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST );
+		overlayTex  = halo ? MakeTexture( outW, outH, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST )
+		                   : MakeTexture( outW, outH, GL_RG8, GL_RG, GL_UNSIGNED_BYTE, GL_NEAREST );
+		overlayHalo = halo;
 		{
 			ScopedFBOBinding bind( overlayFbo, ScopedFBOBinding::RB_REVERT );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, overlayTex, 0 );
@@ -708,7 +719,7 @@ bool BlobTrackPlugin::EnsureBuffers( int maskW, int maskH, int outW, int outH )
 		outWidth  = outW;
 		outHeight = outH;
 		char buf[ 128 ];
-		std::snprintf( buf, sizeof( buf ), "BlobTrack: overlay %dx%d", outW, outH );
+		std::snprintf( buf, sizeof( buf ), "BlobTrack: overlay %dx%d %s", outW, outH, halo ? "RGBA8" : "RG8" );
 		FFGLLog::LogToHost( buf );
 	}
 	return true;
@@ -899,7 +910,10 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// 160 cells across, as many rows as keep them square.
 	const int maskW = kMaskColumns;
 	const int maskH = std::min( std::max( RoundToInt( static_cast< float >( kMaskColumns ) * static_cast< float >( inH ) / static_cast< float >( inW ) ), 8 ), 2 * kMaskColumns );
-	if( !EnsureBuffers( maskW, maskH, outW, outH ) )
+	// Labels enkrat na sličico: isti podatek odloči format pokrivnega bufferja
+	// in kaj zgradi BuildOverlay.
+	const int labelsNow = labelsMode;
+	if( !EnsureBuffers( maskW, maskH, outW, outH, labelsNow != blobmath::kLabelsNone ) )
 		return FF_FAIL;
 
 	// ---- Time ----
@@ -994,7 +1008,7 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		params.style     = style;
 		params.fill      = fillMode;
 		params.lines     = linesMode;
-		params.labels    = labelsMode;
+		params.labels    = labelsNow;
 		params.lineWidth = lineWidth;
 		params.fontScale = std::max( RoundToInt( fontSize ), 1 );
 		params.width     = static_cast< float >( outW );
@@ -1005,8 +1019,14 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		if( !instances.empty() )
 		{
 			hasOverlay = true;
+			// Pravokotnik, ki zajame vse oznake (BlobMath::OverlayBounds). Zunaj
+			// njega bi bil buffer povsod 0; izhodni prehod ga tam ne bere
+			// (OverlayBox), zato ga tudi brisati ni treba (škarje).
+			blobmath::OverlayBounds( instances, outW, outH, overlayBox );
 			ScopedFBOBinding fboScope( overlayFbo, ScopedFBOBinding::RB_REVERT );
 			glViewport( 0, 0, outW, outH );
+			glEnable( GL_SCISSOR_TEST );
+			glScissor( overlayBox[ 0 ], overlayBox[ 1 ], overlayBox[ 2 ] - overlayBox[ 0 ], overlayBox[ 3 ] - overlayBox[ 1 ] );
 			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 			glClear( GL_COLOR_BUFFER_BIT );
 
@@ -1026,6 +1046,7 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 			glBindVertexArray( 0 );
 			glDisable( GL_BLEND );
 			glBlendEquation( GL_FUNC_ADD );
+			glDisable( GL_SCISSOR_TEST );
 		}
 	}
 
@@ -1048,6 +1069,9 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		glUniform4f( outputLoc[ UO_COLOR ], r * a, g * a, b * a, a );
 		glUniform1f( outputLoc[ UO_MIX ], mix / 100.0f );
 		glUniform1i( outputLoc[ UO_HAS_OVERLAY ], hasOverlay ? 1 : 0 );
+		glUniform4f( outputLoc[ UO_OVERLAY_BOX ], static_cast< float >( overlayBox[ 0 ] ), static_cast< float >( overlayBox[ 1 ] ),
+		             static_cast< float >( overlayBox[ 2 ] ), static_cast< float >( overlayBox[ 3 ] ) );
+		glUniform2f( outputLoc[ UO_OVERLAY_SIZE ], static_cast< float >( outW ), static_cast< float >( outH ) );
 		quad.Draw();
 	}
 

@@ -536,6 +536,7 @@ FFResult LumaPointsPlugin::InitGL( const FFGLViewportStruct* vp )
 
 	glGenFramebuffers( 1, &mapFbo );
 	glGenFramebuffers( 1, &pointsFbo );
+	glGenFramebuffers( 1, &pointsFboNoDepth );
 	glGenFramebuffers( 2, glowFbo );
 	glGenVertexArrays( 1, &emptyVao );
 
@@ -547,7 +548,7 @@ FFResult LumaPointsPlugin::InitGL( const FFGLViewportStruct* vp )
 // thread just stores a float; the point map it implies is resized here on the
 // next frame, so there is no buffer for two threads to fight over. Each
 // texture is attached to its own FBO once, here, not every frame.
-bool LumaPointsPlugin::EnsureBuffers( int width, int height, int cols, int rows )
+bool LumaPointsPlugin::EnsureBuffers( int width, int height, int cols, int rows, bool needDepth )
 {
 	if( width <= 0 || height <= 0 )
 		return false;
@@ -559,23 +560,22 @@ bool LumaPointsPlugin::EnsureBuffers( int width, int height, int cols, int rows 
 		glDeleteTextures( 2, glow );
 		if( depthBuffer != 0 )
 			glDeleteRenderbuffers( 1, &depthBuffer );
+		depthBuffer = 0;
 
 		pointsTexture = MakeTexture( width, height, GL_RGBA8, GL_UNSIGNED_BYTE, GL_LINEAR );
 		const int gw = std::max( width / 2, 1 ), gh = std::max( height / 2, 1 );
 		glow[ 0 ] = MakeTexture( gw, gh, GL_RGBA8, GL_UNSIGNED_BYTE, GL_LINEAR );
 		glow[ 1 ] = MakeTexture( gw, gh, GL_RGBA8, GL_UNSIGNED_BYTE, GL_LINEAR );
 
-		GLint savedRb = 0;
-		glGetIntegerv( GL_RENDERBUFFER_BINDING, &savedRb );
-		glGenRenderbuffers( 1, &depthBuffer );
-		glBindRenderbuffer( GL_RENDERBUFFER, depthBuffer );
-		glRenderbufferStorage( GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height );
-		glBindRenderbuffer( GL_RENDERBUFFER, static_cast< GLuint >( savedRb ) );
-
 		{
 			ScopedFBOBinding bind( pointsFbo, ScopedFBOBinding::RB_REVERT );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pointsTexture, 0 );
-			glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthBuffer );
+			// Globina se pripne spodaj, ko jo Solid prvic potrebuje.
+			glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0 );
+		}
+		{
+			ScopedFBOBinding bind( pointsFboNoDepth, ScopedFBOBinding::RB_REVERT );
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pointsTexture, 0 );
 		}
 		for( int i = 0; i < 2; ++i )
 		{
@@ -588,6 +588,21 @@ bool LumaPointsPlugin::EnsureBuffers( int width, int height, int cols, int rows 
 		char buf[ 128 ];
 		std::snprintf( buf, sizeof( buf ), "LumaPoints: buffers %dx%d", width, height );
 		FFGLLog::LogToHost( buf );
+	}
+
+	// Globinski medpomnilnik le za Solid, ustvarjen ob prvi potrebi in nato
+	// obdrzan (preklapljanje Blend ne sme vsakic znova alocirati). Additive,
+	// privzeti nacin, ga nikoli ne potrebuje.
+	if( needDepth && depthBuffer == 0 )
+	{
+		GLint savedRb = 0;
+		glGetIntegerv( GL_RENDERBUFFER_BINDING, &savedRb );
+		glGenRenderbuffers( 1, &depthBuffer );
+		glBindRenderbuffer( GL_RENDERBUFFER, depthBuffer );
+		glRenderbufferStorage( GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height );
+		glBindRenderbuffer( GL_RENDERBUFFER, static_cast< GLuint >( savedRb ) );
+		ScopedFBOBinding bind( pointsFbo, ScopedFBOBinding::RB_REVERT );
+		glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthBuffer );
 	}
 
 	if( cols != mapCols || rows != mapRows || pointMap == 0 )
@@ -690,13 +705,12 @@ FFResult LumaPointsPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const int height = hostViewport[ 3 ] > 0 ? hostViewport[ 3 ] : static_cast< int >( input.Height );
 	const int cols   = pointmath::ColumnCount( densityNow );
 	const int rows   = pointmath::RowCount( cols, width, height );
-	if( !EnsureBuffers( width, height, cols, rows ) )
-		return FF_FAIL;
-
 	// Mix 0 shows the untouched input: none of the point work would be seen.
 	const bool  drawPoints = mixNow > 0.0f;
 	const float glowGain   = drawPoints ? glowNow / 100.0f * kGlowGain : 0.0f;
 	const bool  solid      = blendNow == 1;
+	if( !EnsureBuffers( width, height, cols, rows, drawPoints && solid ) )
+		return FF_FAIL;
 
 	float tiltView = tiltNow, rotateView = rotateNow;
 	pointmath::OrbitAngles( pointmath::OrbitFromIndex( orbitNow ), orbitPhase, rangeNow, tiltView, rotateView );
@@ -724,7 +738,8 @@ FFResult LumaPointsPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 
 		// ---- 2. The cloud: one instanced quad per point ----
 		{
-			OffscreenTarget target( pointsFbo, width, height );
+			// Additive ne potrebuje globine: FBO brez nje, da se ne nalaga in shranjuje.
+			OffscreenTarget target( solid ? pointsFbo : pointsFboNoDepth, width, height );
 			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 			glClearDepth( 1.0 );
 			glDepthMask( GL_TRUE );
@@ -889,8 +904,9 @@ FFResult LumaPointsPlugin::DeInitGL()
 	ReleaseBuffers();
 	glDeleteFramebuffers( 1, &mapFbo );
 	glDeleteFramebuffers( 1, &pointsFbo );
+	glDeleteFramebuffers( 1, &pointsFboNoDepth );
 	glDeleteFramebuffers( 2, glowFbo );
-	mapFbo = pointsFbo = glowFbo[ 0 ] = glowFbo[ 1 ] = 0;
+	mapFbo = pointsFbo = pointsFboNoDepth = glowFbo[ 0 ] = glowFbo[ 1 ] = 0;
 	if( emptyVao != 0 )
 		glDeleteVertexArrays( 1, &emptyVao );
 	emptyVao = 0;

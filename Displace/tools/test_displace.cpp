@@ -1275,8 +1275,10 @@ static void Timing()
 	// Amount 0, ki je točna kopija), in kontrolna vsota izhoda (8-bitno
 	// zaokrožen, FNV-1a) za primerjavo A/B gradenj z DISPLACE_TIMING_ONLY.
 	std::uint64_t allChecksums = 1469598103934665603ull;
-	for( const Size& z : { Size{ 1920, 1080, 2048, 1088 }, Size{ 2048, 768, 2048, 768 }, Size{ 1536, 1024, 1536, 1024 } } )
+	for( const Size& z : { Size{ 1920, 1080, 2048, 1088 }, Size{ 2048, 768, 2048, 768 }, Size{ 1536, 1024, 1536, 1024 }, Size{ 3840, 2160, 4096, 2176 } } )
 	{
+		// Grob varovalo: 2 ms do 1080p, sorazmerno s številom pikslov nad tem (4K: 8 ms).
+		const double budgetMs = 2.0 * std::max( 1.0, static_cast< double >( z.w ) * z.h / ( 1920.0 * 1080.0 ) );
 		Harness h( z.w, z.h, z.hw, z.hh, GL_RGBA8 );
 		if( !h.Init() )
 		{
@@ -1347,7 +1349,7 @@ static void Timing()
 			allChecksums = ( allChecksums ^ sum ) * 1099511628211ull;
 			std::printf( "  %4dx%-4d %-22s %6.3f %6.3f %6.3f %6.3f | %6.3f %6.3f | %zu px differ, out %016llx\n", z.w, z.h, c.name,
 			             pass[ 0 ], pass[ 1 ], pass[ 2 ], pass[ 3 ], t, Quantile( total, 0.5 ), differing, static_cast< unsigned long long >( sum ) );
-			CHECK( t < 2.0 );
+			CHECK( t < budgetMs );
 			CHECK( processFailures == 0 );
 			if( c.amount > 0.0f )
 			{

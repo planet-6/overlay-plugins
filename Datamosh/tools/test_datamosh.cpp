@@ -1421,6 +1421,7 @@ int main()
 	{
 		Bench( 1920, 1080 );
 		Bench( 2048, 768 );
+		Bench( 3840, 2160 );// 4K: kaj se ne skalira lepo s številom pikslov
 	}
 	std::printf( "Datamosh tests: %d checks, %d failure(s)\n", checks, failures );
 	return failures == 0 ? 0 : 1;

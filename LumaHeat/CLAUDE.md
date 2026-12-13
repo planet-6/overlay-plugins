@@ -139,7 +139,7 @@ an analytic fit would be an approximation of a palette people recognise by eye.
 `tools/run_tests.sh` builds `tools/test_lumaheat.cpp` against the real
 `LumaHeatPlugin` and its real shaders in an offscreen CGL 4.1 context: a host
 FBO bound, a 160×90 picture in a padded 256×128 texture (padding magenta), time
-driven by hand through `SetClockForTests`. **276 checks**: palette list and
+driven by hand through `SetClockForTests`. **303 checks**: palette list and
 stops, measured end colours (FLIR iron `#000013`…`#FFFFFB`, row 216 = `#E74813`),
 luminance never falls along Ironbow/White Hot/Glowbow/Inferno/Magma/Arctic/Lava,
 Black Hot = inverted White Hot (CPU and on screen), a ramp through **every**
@@ -205,6 +205,23 @@ Already right before the review: no `glFinish` / `glReadPixels` / query on the
 render path; the palette texture is built and uploaded once at `InitGL`;
 buffers are allocated only on a size change; the per-pass profiling hook
 (`LUMAHEAT_PROFILE`) exists only in the test build, not in the bundle.
+
+**4K pass (2026-12-13), output byte-identical** (A/B: HEAD and new build alternated in separate processes, 16 moving 4K/1080p frames, every output frame of 8 settings compared byte for byte: identical.)
+
+- Every offscreen pass **clears its target first** (`BindTarget`): each
+  overwrites every texel, and the clear spares the tile GPU loading the old
+  contents. 1080p default 0.39 -> 0.30 ms, Blur 0 + Motion 0.63 -> 0.47;
+  4K default 1.32 -> 1.11 (7 alternated rounds), Blur 0 + Motion 2.56 -> 2.12.
+- **Mix 0 returns the input sample at the top of the output shader**
+  (`mix( source, x, 0 )` is `source`), skipping luma, palette and grain:
+  4K 1.21 -> 0.93 ms. The luma and motion passes still run at Mix 0, so
+  the motion heat is exactly what it was when Mix comes back.
+- **The motion trails are allocated the first time Motion is used**
+  (`EnsureTrail`, always followed by `ClearMotion`): at the default Motion 0
+  an instance holds 24 instead of 32 MB at 4K (95 instead of 127 MB below
+  Blur 1.5 px).
+- Isolated-frame CPU +0.04 ms (driver clear setup after a glFinish), back to
+  back unchanged.
 
 Deliberately not optimised:
 - **Blur 0 + Motion** keeps its luma and motion passes at full resolution

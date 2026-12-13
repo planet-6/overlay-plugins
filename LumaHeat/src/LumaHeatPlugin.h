@@ -54,6 +54,7 @@ private:
 	void   UpdateDecayDisplayName();
 	double NowSeconds() const;
 	bool   EnsureBuffers( int width, int height );
+	void   EnsureTrail();
 	void   ReleaseBuffers();
 	void   ClearMotion();
 	void   BindTarget( GLuint framebuffer ) const;
@@ -72,7 +73,7 @@ private:
 	GLuint paletteTexture = 0;           // kPaletteWidth x PaletteCount(), RGBA8, one row per palette
 	GLuint blurH          = 0;           // RG16F: premultiplied luminance, alpha -- horizontal pass (working resolution)
 	GLuint lumaFrames[ 2 ] = { 0, 0 };   // RG16F, the same after the vertical pass; this frame and the last
-	GLuint trail[ 2 ]      = { 0, 0 };   // R16F motion heat, ping-pong: an 8-bit trail stalls when x * 0.97 rounds back to x
+	GLuint trail[ 2 ]      = { 0, 0 };   // R16F motion heat, ping-pong: an 8-bit trail stalls when x * 0.97 rounds back to x; narejen ob prvem vklopu Motion
 	int    currentLuma    = 0;           // which lumaFrames[] holds this frame
 	int    currentTrail   = 0;           // which trail[] holds the latest heat
 	int    bufferWidth = 0, bufferHeight = 0;// the working resolution: the picture, or half of it from Blur 1.5 px

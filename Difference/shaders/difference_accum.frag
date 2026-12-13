@@ -54,7 +54,9 @@ void main()
 	}
 
 	vec3 motion = clamp( ( d - vec3( Threshold ) ) * Gain, 0.0, 1.0 );
-	vec3 trail  = texture( TrailTexture, uv ).rgb * Keep;
+	// Decay 0 (Keep 0): sled * 0 je 0 in max( motion, 0 ) je motion, zato
+	// prejšnje sledi (8 bajtov na piksel) sploh ne beremo. Isti rezultat.
+	vec3 trail  = Keep > 0.0 ? texture( TrailTexture, uv ).rgb * Keep : vec3( 0.0 );
 	fragColor   = vec4( max( motion, trail ), 1.0 );
 	previousOut = texture( InputTexture, clamp( uv, TexelSize * 0.5, vec2( 1.0 ) - TexelSize * 0.5 ) * MaxUV );
 }

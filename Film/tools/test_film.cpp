@@ -963,7 +963,7 @@ void MaxEverything( Harness& h )
 // each stage (GL_TIMESTAMP marks compiled in with -DFILM_PASS_TIMING), the
 // picture uploaded once. Medians, because the GPU is shared with whatever
 // else runs on this machine; a mean is dragged by the neighbours.
-static void TestPerformance( int width, int height, double budgetMs )
+static void TestPerformance( int width, int height, double budgetMs, double passBudgetMs = 0.5 )
 {
 	Harness h;
 	if( !h.Init( width, height ) )
@@ -1076,10 +1076,10 @@ static void TestPerformance( int width, int height, double budgetMs )
 	h.Set( P_HALATION, 40.0f );
 	profile( "halation only" );
 
-	CHECK( off.fastest < 0.5 );
+	CHECK( off.fastest < passBudgetMs );
 	CHECK( defaults.fastest < budgetMs );
 	CHECK( maxed.fastest < budgetMs );
-	CHECK( mixZero.fastest < 0.5 );
+	CHECK( mixZero.fastest < passBudgetMs );
 	// Spodnje meje: plugin je res tekel in res kaj naredil.
 	CHECK( processFailures == 0 );
 	CHECK( defaults.nonZero > 0 && defaults.fastest > 0.0 );
@@ -1110,6 +1110,7 @@ int main( int argc, char** argv )
 	TestPerformance( 1920, 1080, 2.0 );
 	TestPerformance( 2048, 768, 2.0 );
 	TestPerformance( 1536, 1024, 2.0 );
+	TestPerformance( 3840, 2160, 8.0, 2.0 );// 4K: 4x piksli, 4x proračuni
 	std::printf( "Film tests: %d checks, %d failure(s)\n", checks, failures );
 	return failures == 0 ? 0 : 1;
 }

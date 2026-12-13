@@ -60,7 +60,7 @@ Output plugins' root CLAUDE.md for the bug that rule came from).
 `tools/run_tests.sh` builds `tools/test_difference.cpp` against the real
 `DifferencePlugin` and its real shaders in an offscreen CGL 4.1 context: a host
 FBO bound, a 160×90 picture in a padded 256×128 texture, time driven by hand
-through `SetClockForTests`. 89 checks: DiffMath, a still frame is black, a moved
+through `SetClockForTests`. 95 checks: DiffMath, a still frame is black, a moved
 square lights, decay at 0.25/0.5 s, 30 fps = 60 fps in time, Beats at 60 BPM,
 Threshold, Softness kills a one-pixel speck but keeps a moving square, the
 Difference colours, Mix 0 is bit-exact, the gap reset, host state; the BPM log
@@ -109,6 +109,23 @@ to the one-pass Mix 0 baseline is the stable figure:
 | Mix 0 (one copy pass — the floor) | ~0.48 |
 | defaults (Softness 1) | ~1.15 (≈ 2.4× the floor) |
 | Softness 0 / 8 | within noise of the default |
+
+**4K pass (2026-12-13), output byte-identical** (A/B: HEAD and new build alternated in separate processes, 16 moving 4K/1080p frames, every output frame of 8 settings compared byte for byte: identical.)
+
+- The trail pass has one FBO per ping-pong target (attached at allocation)
+  and **clears it before drawing**: the pass overwrites every pixel, and the
+  clear tells the tile GPU not to load 12 bytes a pixel of old contents.
+  1080p defaults 0.81 -> 0.67 ms; 4K ~3.0 -> ~2.9 ms. The isolated-frame CPU
+  time rises ~0.04 ms (the driver's clear setup after a glFinish); back to
+  back it is unchanged.
+- **Mix 0 draws with the copy shader** instead of `mix( input, ..., 0 )`,
+  which still read the whole RGBA16F trail: 1080p 0.34 -> 0.21, 4K 1.1-1.4 ->
+  0.6 ms (= one copy pass).
+- **Decay 0 skips the trail read** (`trail * 0` is 0): 1080p 0.81 -> 0.55.
+
+4K defaults is now ~5x a copy pass: 28 bytes a pixel in the trail pass, 16 in
+the output pass, the floor for a full-resolution float trail plus an 8-bit
+previous frame. VRAM 47 MB at 1080p, 190 MB at 4K (2x RGBA16F + 2x RGBA8).
 
 **Not optimised, deliberately:** the trail at full resolution. Half resolution
 would halve the trail pass but soften the motion mask's edges, which is the

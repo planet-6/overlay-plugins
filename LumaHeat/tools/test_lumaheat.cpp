@@ -1031,7 +1031,7 @@ Timing Measure( Harness& h, const Picture& scene )
 	return t;
 }
 
-void BenchmarkAt( int w, int h )
+void BenchmarkAt( int w, int h, double budgetMs = 2.0 )
 {
 	Harness harness( w, h, w, h );
 	if( !harness.Init() )
@@ -1085,7 +1085,7 @@ void BenchmarkAt( int w, int h )
 		// A coarse regression guard, not the target: this GPU is shared (Arena
 		// and other test runs were up while these were measured) and a busy
 		// moment adds time. The figures above are the measurement.
-		CHECK( t.total < 2.0 );
+		CHECK( t.total < budgetMs );
 	}
 	CHECK( !harness.glError );
 	CHECK( harness.hostStateKept );
@@ -1096,6 +1096,7 @@ static void Benchmark()
 {
 	BenchmarkAt( 1920, 1080 );
 	BenchmarkAt( 2048, 768 );
+	BenchmarkAt( 3840, 2160, 8.0 );// 4K: 4x piksli, 4x varovalo
 }
 
 int main()

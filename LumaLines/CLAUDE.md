@@ -59,7 +59,7 @@ only the last runs:
    defaults, 4 × 2 at 480 lines, where the first version always took 9 × 5.
    Samples = one vertex per two output pixels (960 at 1080p), capped at 1024.
 2. **Raster** (`lumalines_lines.vert/.frag`), into an RGBA8 texture at the
-   host's viewport size plus a 24-bit depth renderbuffer. **No vertex data:**
+   host's viewport size plus a 16-bit depth renderbuffer (Hide only; Show uses an FBO without it). **No vertex data:**
    every vertex comes from `gl_VertexID` (an empty VAO is bound because core
    profile refuses a draw without one). The whole raster is **one
    `GL_TRIANGLE_STRIP`**: per row, 2 vertices per sample plus the row's first
@@ -133,8 +133,8 @@ FBO bound, the picture in a padded power-of-two texture with **yellow padding**
 (anything read past MaxUV shows), and **non-default host state** (a program, a
 VAO, unit 1 active, a texture on unit 0, depth test `GL_GREATER` with writes
 off, blend `SRC_ALPHA, ONE`, a clear colour) that must come back exactly.
-256 checks: every uniform location cached at InitGL is valid (not -1, all
-37), LineMath (counts, HSB, the camera), flat lines on black at the
+306 checks: every uniform location cached at InitGL is valid (not -1, all
+38), the unrolled map paths equal to the general loop (`TestMapTapPaths`), LineMath (counts, HSB, the camera), flat lines on black at the
 exact rows for 8/20/37 Lines and edge to edge, a white square lifting its
 lines by Height, hidden vs shown lines behind a ridge, Invert, transparent
 input, Thickness = column coverage sum for 1/3/6/10 px and the 0.5 px fade,
@@ -189,6 +189,35 @@ looked up once at InitGL (FFGLShader::Set did 37 `glGetUniformLocation` a
 frame) and constant uniforms set once; Mix 0 skips everything but the output
 pass; depth not cleared when Show.
 
+**4K pass (2026-12-13), output bit-identical** (57 scenario outputs at
+1920×1080, 3840×2160 and 2048×768 and all 13 test snapshots compared byte for
+byte against the previous build). At 4K every pass is memory- or
+latency-bound (1080p mostly fits in the GPU's cache, so 4K costs ~3.5×, not
+4×). GPU ms, median of 3 alternating rounds, before → after:
+3840×2160 default 2.79 → 1.99, Glow 0 2.23 → 1.42, 240 lines 3.11 → 2.55,
+480 lines 4.23 → 3.71, 480 Show 2.82 → 2.25, Mix 0 0.68 → 0.44;
+1920×1080 default 0.77 → 0.64, 480 lines 1.83 → 1.71, Mix 0 0.14 → 0.05.
+VRAM at 4K 84 → 67 MB (1080p 21 → 17 MB).
+
+- **Map taps issued together.** At 4K the map pass was ~0.9 ms of waiting on
+  one fetch after another. For each TapsV the CPU sends (2..5) a loop with a
+  constant bound fetches a column's taps into an array, then sums them in the
+  general loop's order. `precise` on the tap positions and the sum pins the
+  arithmetic, so the paths agree by the GLSL spec, not by luck of today's
+  compiler (without it, other unrolled forms differed by up to 138/255).
+  `TestMapTapPaths` renders each TapsV with the unrolled path and with the
+  general loop (`generalMapLoopForTests` → uniform `GeneralLoop`) and
+  requires the maps and outputs to be equal bit for bit; reversing the sum
+  order in the unrolled path makes it fail.
+- **16-bit depth** instead of 24: depth is the row index, constant per row;
+  at 480 lines rows are ~130 D16 steps apart and a line's bias ~65, so every
+  depth test has the same outcome. Half the depth store.
+- **Show draws into an FBO without the depth buffer**: depth was not cleared
+  there, so the driver loaded and stored it every frame for nothing.
+- **Output pass reads only what it uses**: at Mix 0 just the input (bit-exact
+  as before), and with Background Black / Transparent at Mix 100 no input
+  (`mix( x, colour, 1.0 )` is `colour`, confirmed by the comparison).
+
 Deliberately **not** optimised:
 
 - **Skirt fill.** At 480 lines with Height 10 each skirt is ~50 px tall and
@@ -201,8 +230,8 @@ Deliberately **not** optimised:
 - **One vertex per two output pixels.** Coarser shows as straight facets on
   steep edges with Smoothing 0; "invisible" vertices (behind a ridge) are only
   known after the depth pass.
-- **24-bit depth, RGBA8 lines, full-resolution output pass**: each is under
-  0.1 ms here and all three are needed for the look.
+- **RGBA8 lines, full-resolution output pass**: each is under
+  0.1 ms at 1080p and both are needed for the look.
 - **`GLStateGuard`'s full save/restore**: measured negligible, and Arena runs
   other effects after us in the same context.
 

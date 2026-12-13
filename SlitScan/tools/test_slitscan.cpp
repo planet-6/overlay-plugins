@@ -1387,8 +1387,26 @@ void PerfAt( int w, int h, int hw, int hh )
 }
 }// namespace
 
-static void Performance()
+static void Performance( int argc = 0, char** argv = nullptr )
 {
+	// `perf WxH ...`: samo meritve pri danih velikostih (npr. 3840x2160).
+	bool sized = false;
+	for( int i = 2; i < argc; ++i )
+	{
+		int w = 0, hgt = 0;
+		if( std::sscanf( argv[ i ], "%dx%d", &w, &hgt ) == 2 && w > 0 && hgt > 0 )
+		{
+			int hw = 1, hh = 1;
+			while( hw < w )
+				hw *= 2;
+			while( hh < hgt )
+				hh *= 2;
+			PerfAt( w, hgt, hw, hh );
+			sized = true;
+		}
+	}
+	if( sized )
+		return;
 	// The budget and the default depth, checked at 1080p.
 	{
 		Harness h( 1920, 1080, 2048, 2048 );
@@ -1443,7 +1461,7 @@ int main( int argc, char** argv )
 		Snapshots();
 		ThreadStress();
 	}
-	Performance();
+	Performance( perfOnly ? argc : 0, argv );
 	CGLSetCurrentContext( nullptr );
 	CGLDestroyContext( ctx );
 

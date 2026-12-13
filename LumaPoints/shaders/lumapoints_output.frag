@@ -21,13 +21,17 @@ out vec4 fragColor;
 
 void main()
 {
-	vec4 source = texture( InputTexture, uv * MaxUV );
 	// Mix 0 is the input bit for bit: no arithmetic on it at all.
 	if( Mix <= 0.0 )
 	{
-		fragColor = source;
+		fragColor = texture( InputTexture, uv * MaxUV );
 		return;
 	}
+	// Vhod je potreben le za ozadje Clip ali za Mix pod 100 %; sicer ga
+	// izhod ne vsebuje (mix( x, colour, 1.0 ) == colour) in ga ne beremo
+	// (pri 4K 33 MB manj prenosa na sliko).
+	bool needSource = Background == 1 || Mix < 1.0;
+	vec4 source     = needSource ? texture( InputTexture, uv * MaxUV ) : vec4( 0.0 );
 	vec4 points = min( texture( PointsTexture, uv ), vec4( 1.0 ) );
 
 	vec4 back = vec4( 0.0, 0.0, 0.0, 1.0 );
@@ -49,5 +53,5 @@ void main()
 	colour     = min( colour, vec4( 1.0 ) );
 	colour.rgb = min( colour.rgb, vec3( colour.a ) );
 
-	fragColor = mix( source, colour, Mix );
+	fragColor = needSource ? mix( source, colour, Mix ) : colour;
 }

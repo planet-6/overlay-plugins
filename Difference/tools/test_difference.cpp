@@ -632,6 +632,8 @@ int main()
 	Bench( 1920, 1080, 0.0f, "Softness 0" );
 	Bench( 1920, 1080, 8.0f, "Softness 8" );
 	Bench( 1920, 1080, 1.0f, "Mix 0 (bypass: one copy pass)", 0.0f );
+	Bench( 3840, 2160, 1.0f, "defaults (Softness 1)" );// še 4K
+	Bench( 3840, 2160, 1.0f, "Mix 0 (bypass: one copy pass)", 0.0f );
 	std::printf( "Difference tests: %d checks, %d failure(s)\n", checks, failures );
 	return failures == 0 ? 0 : 1;
 }

@@ -47,7 +47,7 @@ private:
 	void   ClearTrails();
 
 	ffglex::FFGLShader     accumShader;// difference + trail, into the float buffer
-	ffglex::FFGLShader     copyShader; // input -> previous-frame buffer, after a reset only
+	ffglex::FFGLShader     copyShader; // vhod -> buffer prejšnje sličice po ponastavitvi; vhod -> gostitelj pri Mix 0
 	ffglex::FFGLShader     outputShader;// trail -> what the host sees
 	ffglex::FFGLScreenQuad quad;
 
@@ -62,8 +62,13 @@ private:
 	{
 		GLint maxUV = -1, outputMode = -1, mix = -1;
 	} outputLoc;
+	struct
+	{
+		GLint maxUV = -1;
+	} copyLoc;
 
-	GLuint fbo         = 0;
+	GLuint fbo         = 0;            // le po ponastavitvi (brisanje, kopija v previous[])
+	GLuint trailFbo[ 2 ] = { 0, 0 };   // trail[ i ] + previous[ i ], pripeta enkrat ob alokaciji
 	GLuint previous[ 2 ] = { 0, 0 };  // last frame's input, RGBA8, ping-pong like trail[]
 	GLuint trail[ 2 ]  = { 0, 0 };    // ping-pong, RGBA16F: an 8-bit trail stalls when x * 0.97 rounds back to x
 	int    current     = 0;           // which trail[] / previous[] hold the latest result

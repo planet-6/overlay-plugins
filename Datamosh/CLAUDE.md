@@ -182,7 +182,7 @@ FBO bound with **blend left on** (must stay on), a 320×180 picture in a padded
 `SetClockForTests`. The per-block estimate is read back by the test
 (`InfoTextureForTests()`), never by the plugin.
 
-162 checks: a still 16-bit and half-float clip without an I-frame, and Bloom 100
+168 checks: a still 16-bit and half-float clip without an I-frame, and Bloom 100
 on a 60 / 30 / 25 / 15 fps clip; MoshMath (units, BPM, reset, Heal survival = 1/e at 24/60/144 fps,
 Bloom per-second invariance, Refresh at 30/60/144 fps / frames / beats, the
 bar-phase grid firing on the exact wrap frame, backwards jumps, unit switch);
@@ -264,6 +264,13 @@ a busy GPU (so compare the pairs, not with the table above):
   same). Free on moving content, most of the pass on still or black content.
 - `BindTarget` clears each target, so the tile-based GPU does not load its old
   contents (about 7 %). Noise floor of the method, old against old: ~3 %.
+
+**4K (2026-12-13):** the bench now also runs 3840×2160: defaults ~3.8 ms
+against a 0.57 ms copy pass; per pass luma 0.34, motion 0.65, mosh 1.68,
+output 0.92. The mosh pass moves 28 bytes a pixel (3x a copy in bytes, 2.9x
+in time) and the output 16 (1.6x): both at the bandwidth floor of this
+design; targets are already cleared and have fixed FBOs. Nothing lossless
+was left to take. VRAM 195 MB at 4K (none while Mix has been 0 from the start).
 
 **Deliberately NOT optimised:** history at full resolution in RGBA16F (the
 output IS the history; 8 bits would band and stall); the separate clean-clip

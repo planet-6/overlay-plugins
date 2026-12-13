@@ -137,7 +137,7 @@ a `FF_TYPE_STANDARD` slider, never an integer stepper.
 `tools/run_tests.sh` builds `tools/test_film.cpp` against the real
 `FilmPlugin` and its real shaders in an offscreen CGL 4.1 context: a host FBO
 bound, a 320×180 picture in a padded 512×256 texture (white padding), time
-driven by hand through `SetClockForTests`. 181 checks: FilmMath (units, BPM,
+driven by hand through `SetClockForTests`. 194 checks: FilmMath (units, BPM,
 decay, grain seed, pyramid sizes and normalisation, tint), defaults and
 labels, setter clamping and never-fail, bit-exact passthrough and Mix 0, grain
 mean/strength/size/colour/time, glow only above Threshold, halation warm and
@@ -217,6 +217,19 @@ What changed in the optimisation pass, and what it bought:
   tent( level 1 ) sampled there), one half-res pass less.
 - Host-only costs: uniform locations cached at InitGL, sampler units set
   once, one offscreen scope per frame instead of per pass.
+
+**4K pass (2026-12-13), output byte-identical** (A/B: HEAD and new build alternated in separate processes, 16 moving 4K/1080p frames, every output frame of 8 settings compared byte for byte: identical.)
+Every render target has its own FBO, attached at allocation (the highlights
+pass has one per set of outputs it writes: Trails + bloom, Trails only, bloom
+only, so no attachment is ever masked off by `glDrawBuffers` and loaded or
+stored for nothing; that last split measured within noise), and `OffscreenPasses::Target` **clears the
+target first**: each pass overwrites every texel, and the clear spares the tile
+GPU loading the old contents (48 bytes a half-res pixel in the highlights
+pass). 1080p defaults 0.75 -> 0.65 ms; 4K (lowest p10 of 7 rounds on a busy
+GPU) defaults 2.36 -> 2.19, trails only 1.45 -> 1.27, glow only 1.73 -> 1.52.
+Not kept: storing `trail - current` instead of `current` (the output would
+read one half-res texture less, ~5 % at 4K) changed 0.002 % of channels by
+1/255.
 
 Already optimal, left alone: grain (a branch on a uniform, ~0.07 ms at
 1080p when on, nothing when off); no per-frame allocation (buffers are

@@ -76,7 +76,7 @@ private:
 	void   UpdateTimeDisplayNames();
 	void   UpdateSourceVisibility( bool raiseEvent );
 	double NowSeconds() const;
-	bool   EnsureBuffers( int maskW, int maskH, int outW, int outH );
+	bool   EnsureBuffers( int maskW, int maskH, int outW, int outH, bool halo );
 	void   ReleaseBuffers();
 	void   DiscardReadbacks();
 	void   ConsumeReadbacks();
@@ -97,7 +97,7 @@ private:
 	static constexpr int kValueUniforms   = 9;
 	static constexpr int kMaskUniforms    = 4;
 	static constexpr int kOverlayUniforms = 2;
-	static constexpr int kOutputUniforms  = 9;
+	static constexpr int kOutputUniforms  = 11;
 	GLint valueLoc[ kValueUniforms ]     = {};
 	GLint maskLoc[ kMaskUniforms ]       = {};
 	GLint overlayLoc[ kOverlayUniforms ] = {};
@@ -110,7 +110,9 @@ private:
 	GLuint valueTex       = 0;      // 2x mask size, R16F
 	GLuint background[ 2 ] = { 0, 0 };// motion background ping-pong, R16F
 	GLuint maskTex        = 0;      // R8 coverage, what the CPU reads
-	GLuint overlayTex     = 0;      // output size, RGBA8: line/text, fill, halo coverage
+	GLuint overlayTex     = 0;      // output size, RGBA8: line/text, fill, halo coverage; RG8, dokler je Labels None (brez obrobe)
+	bool   overlayHalo    = false;  // overlayTex ima kanal obrobe napisov (RGBA8)
+	int    overlayBox[ 4 ] = { 0, 0, 0, 0 };// oznake te sličice: x0, y0, x1, y1 v izhodnih pikslih (OverlayBounds)
 	GLuint fontTex        = 0;      // blobfont atlas, R8
 	GLuint overlayVao     = 0;
 	GLuint overlayVbo     = 0;

@@ -647,4 +647,60 @@ void BuildOverlay( const std::vector< Track >& tracks, const OverlayParams& para
 		}
 	}
 }
+
+void OverlayBounds( const std::vector< Instance >& instances, int width, int height, int ( &box )[ 4 ] )
+{
+	box[ 0 ] = box[ 1 ] = box[ 2 ] = box[ 3 ] = 0;
+	if( instances.empty() || width <= 0 || height <= 0 )
+		return;
+	float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+	auto  grow = [ & ]( float x0, float y0, float x1, float y1 ) {
+		minX = std::min( minX, std::min( x0, x1 ) );
+		minY = std::min( minY, std::min( y0, y1 ) );
+		maxX = std::max( maxX, std::max( x0, x1 ) );
+		maxY = std::max( maxY, std::max( y0, y1 ) );
+	};
+	for( const Instance& in : instances )
+	{
+		// Nekončna koordinata ali polovična širina: obsega ne znamo omejiti,
+		// zato cela slika (nikoli narisan piksel zunaj pravokotnika).
+		bool finite = std::isfinite( in.b[ 0 ] );
+		for( float v : in.a )
+			finite = finite && std::isfinite( v );
+		if( !finite )
+		{
+			box[ 2 ] = width;
+			box[ 3 ] = height;
+			return;
+		}
+		// Isti doseg kot v blobtrack_overlay.vert, plus 1 px rezerve.
+		const int   kind  = static_cast< int >( in.b[ 2 ] + 0.5f );
+		const float reach = std::max( in.b[ 0 ], 0.5f ) + 1.0f;
+		if( kind == 0 )
+		{
+			// Usmerjen pravokotnik okoli daljice: vogali so krajišča +- reach
+			// vzdolž in prečno, po osi največ reach * sqrt( 2 ) < 2 * reach.
+			const float m = 2.0f * reach + 1.0f;
+			grow( in.a[ 0 ] - m, in.a[ 1 ] - m, in.a[ 0 ] + m, in.a[ 1 ] + m );
+			grow( in.a[ 2 ] - m, in.a[ 3 ] - m, in.a[ 2 ] + m, in.a[ 3 ] + m );
+		}
+		else if( kind == 1 )
+		{
+			const float m = std::fabs( in.a[ 2 ] ) + reach + 1.0f;
+			grow( in.a[ 0 ] - m, in.a[ 1 ] - m, in.a[ 0 ] + m, in.a[ 1 ] + m );
+		}
+		else
+			grow( in.a[ 0 ] - 1.0f, in.a[ 1 ] - 1.0f, in.a[ 2 ] + 1.0f, in.a[ 3 ] + 1.0f );
+	}
+	const int x0 = std::max( 0, static_cast< int >( std::floor( std::max( minX, -1.0f ) ) ) );
+	const int y0 = std::max( 0, static_cast< int >( std::floor( std::max( minY, -1.0f ) ) ) );
+	const int x1 = std::min( width, static_cast< int >( std::ceil( std::min( maxX, static_cast< float >( width ) + 1.0f ) ) ) );
+	const int y1 = std::min( height, static_cast< int >( std::ceil( std::min( maxY, static_cast< float >( height ) + 1.0f ) ) ) );
+	if( x0 >= x1 || y0 >= y1 )
+		return;// vse oznake zunaj slike: nič za brisati ali brati
+	box[ 0 ] = x0;
+	box[ 1 ] = y0;
+	box[ 2 ] = x1;
+	box[ 3 ] = y1;
+}
 }// namespace blobmath

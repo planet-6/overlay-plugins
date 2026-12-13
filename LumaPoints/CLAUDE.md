@@ -65,8 +65,9 @@ Four passes per frame, each into its own FBO (attachments set once in
    its points a little instead of flickering in and out, and the depth it
    drives does not shimmer.
 2. **The cloud** (`lumapoints_points.vert/.frag`) into an RGBA8 texture at the
-   host's viewport size plus a 24-bit depth renderbuffer (used only by
-   Solid). **No vertex data:** `glDrawArraysInstanced( GL_TRIANGLE_STRIP, 0,
+   host's viewport size plus a 24-bit depth renderbuffer, created only the
+   first time Solid is drawn (Additive renders into a second FBO with no
+   depth attachment). **No vertex data:** `glDrawArraysInstanced( GL_TRIANGLE_STRIP, 0,
    4, cols × rows )` with an empty VAO; `gl_InstanceID` is the cell,
    `gl_VertexID` the quad corner. Each point does one `texelFetch`, is placed
    by the camera, and is expanded **in screen space** to a quad of radius + 1
@@ -152,7 +153,7 @@ FBO bound, the picture in a padded power-of-two texture with **yellow
 padding**, **non-default host state** (a program, a VAO, unit 1 active, a
 texture on unit 0, depth test `GL_GREATER` with writes off, blend
 `SRC_ALPHA, ONE`, front-face culling, a clear colour) that must come back
-exactly, and time driven through `SetClockForTests`. **282 checks**, all green:
+exactly, and time driven through `SetClockForTests`. **293 checks**, all green:
 
 - Every uniform location cached at InitGL is valid (not -1, all 40).
 - PointMath: grid counts, cell centres, FOV/focal, the camera (depth doubles
@@ -246,6 +247,30 @@ the expensive case: tiny instanced draws are inefficient on this GPU. A single
 `GL_TRIANGLES` draw of 6 vertices per point from `gl_VertexID` would be the
 next thing to try if a show needs 480 across cheaper; it was not needed for
 the defaults.
+
+**4K pass (2026-12-13), output bit-identical** (39 scenario outputs at
+1920×1080, 3840×2160 and 2048×768, and all 18 test snapshots, compared byte
+for byte with the previous build). At 4K every full-frame pass is
+memory-bound, so the wins are bytes not moved:
+
+- **Additive draws into an FBO without depth.** The depth attachment was not
+  cleared in Additive, so the driver loaded and stored it every frame
+  (2 × 33 MB at 4K).
+- **The depth buffer exists only once Solid is used** (kept afterwards, so
+  toggling Blend never reallocates): 4K VRAM 83 → 50 MB at the default
+  (1080p 21 → 12 MB). `TestDepthOnlyForSolid` checks Additive allocates
+  none and Solid after Additive equals a fresh Solid instance bit for bit.
+- **The output pass reads the input only when it is in the result**
+  (Background Clip or Mix < 100 %).
+
+GPU ms, median of 3 alternating rounds against the previous build:
+3840×2160 defaults 1.80 → 1.55, Glow 0 1.25 → 1.00, Solid 1.85 → 1.59
+(Solid gains only from the input skip), 480 across 2.22 → 1.97;
+1920×1080 defaults 0.51 → 0.45, Glow 0 0.36 → 0.30.
+`tools/bench.sh [other-root] [WxH ...]` now takes sizes and an older copy for
+before/after. Tried and dropped: issuing the point map's five vertical taps
+together (LumaLines' 4K win): bit-identical, but no measurable gain here
+(160 × 90 map texels, not 1024 × 100).
 
 ## Overlap with Arena
 

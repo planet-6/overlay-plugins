@@ -278,4 +278,10 @@ void LabelOrigin( const Track& track, const OverlayParams& params, int lineCount
 
 // Appends everything drawn for this frame. Stops at maxInstances.
 void BuildOverlay( const std::vector< Track >& tracks, const OverlayParams& params, std::vector< Instance >& out, size_t maxInstances );
+
+// Pravokotnik v izhodnih pikslih (x0, y0, x1, y1; x1 in y1 izključno), ki
+// zajame vsak piksel, ki ga lahko nariše katerakoli instanca (četverokotniki
+// iz blobtrack_overlay.vert, z rezervo), obrezan na sliko. Brez instanc je
+// prazen (vse 0); ob nekončni koordinati ali polovični širini cela slika.
+void OverlayBounds( const std::vector< Instance >& instances, int width, int height, int ( &box )[ 4 ] );
 }// namespace blobmath

@@ -546,7 +546,7 @@ static void TestPlugin()
 			}
 		}
 		CHECK( missing == 0 );
-		CHECK( h.plugin.UniformLocationsForTests().size() == 37 );
+		CHECK( h.plugin.UniformLocationsForTests().size() == 38 );
 	}
 
 	// -- Defaults are what the panel says --
@@ -813,6 +813,51 @@ static void TestPlugin()
 	h.Release();
 }
 
+// Luma map: razvite zanke (TapsV 2..5) morajo dati natanko isto mapo kot
+// splosna zanka. Enakost drzi `precise` v senclniku; ce bi jo kdaj prevajalnik
+// (posodobitev macOS) razbil, se to pokaze tu, ne sele kot drobna razlika v
+// Areni. Pri 640x360 da Lines 20 / 50 / 60 / 100 TapsV 5 / 4 / 3 / 2
+// (ceil( 0.5 / Lines * 360 ), omejeno na 2..5); Smoothing spreminja TapsU.
+static void TestMapTapPaths()
+{
+	Harness h( 640, 360 );
+	if( !h.Init() )
+	{
+		std::printf( "FAIL map-path harness\n" );
+		++failures;
+		return;
+	}
+	const Picture face = FacePicture( h.W, h.H );
+	auto readMap = [ & ]() {
+		std::vector< std::uint16_t > m( static_cast< size_t >( h.plugin.MapSamplesForTests() ) * h.plugin.MapRowsForTests() * 4 );
+		glBindTexture( GL_TEXTURE_2D, h.plugin.LumaMapForTests() );
+		glGetTexImage( GL_TEXTURE_2D, 0, GL_RGBA, GL_HALF_FLOAT, m.data() );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		return m;
+	};
+	int compared = 0;
+	for( float lines : { 20.0f, 50.0f, 60.0f, 100.0f } )
+		for( float smoothing : { 0.0f, 2.0f, 32.0f } )
+		{
+			h.Set( P_LINES, lines );
+			h.Set( P_SMOOTHING, smoothing );
+			h.plugin.generalMapLoopForTests = false;
+			CHECK( h.Frame( face ) );
+			const std::vector< std::uint16_t > unrolled = readMap();
+			const std::vector< std::uint8_t >  pixels   = h.pixels;
+			h.plugin.generalMapLoopForTests = true;
+			CHECK( h.Frame( face ) );
+			const std::vector< std::uint16_t > general = readMap();
+			h.plugin.generalMapLoopForTests = false;
+			CHECK( !unrolled.empty() && unrolled == general );
+			CHECK( pixels == h.pixels );
+			++compared;
+		}
+	CHECK( compared == 12 );
+	CHECK( !h.glError );
+	h.Release();
+}
+
 // ---------------------------------------------------------------------------
 // 3. Snapshots for the eye
 // ---------------------------------------------------------------------------
@@ -1002,6 +1047,7 @@ int main()
 		return 1;
 	}
 	TestPlugin();
+	TestMapTapPaths();
 	Snapshots();
 	Timing();
 	std::printf( "LumaLines tests: %d checks, %d failure(s)\n", checks, failures );

@@ -100,7 +100,10 @@ private:
 	GLint flowUniforms[ 9 ]   = {};
 	GLint outputUniforms[ 8 ] = {};
 
-	GLuint fbo          = 0;
+	// En FBO na cilj, tekstura pripeta enkrat, ko je narejena.
+	GLuint lumaFbo         = 0;
+	GLuint fieldFbo        = 0;
+	GLuint historyFbo[ 2 ] = { 0, 0 };
 	GLuint lumaTexture  = 0;         // R16F at HALF resolution with mips: the mips are the Scale blur
 	int    lumaWidth    = 0, lumaHeight = 0;
 	GLuint fieldTexture = 0;         // RG32F, quarter resolution, in px: 16F steps 1/8 px at 200 px

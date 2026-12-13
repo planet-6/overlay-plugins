@@ -1494,8 +1494,67 @@ static void TimingAt( int w, int hgt )
 	h.Release();
 }
 
-static void Timing()
+// Globinski medpomnilnik obstaja le za Solid: Additive ga ne ustvari, prvi
+// Solid ga ustvari med tekom, in Solid po preklopu iz Additive da isto sliko
+// bit za bitom kot primerek, ki je bil Solid od zacetka. Nazaj na Additive
+// ostane medpomnilnik (brez ponovnih alokacij) in slika je enaka prvi.
+static void TestDepthOnlyForSolid()
 {
+	Picture stripes( 320, 180, { 0.3f, 0.3f, 0.3f, 1 } );
+	for( int c = 0; c < 32; c += 2 )
+		stripes.Rect( c * 10 + 10, 0, 10, 180, { 1, 1, 1, 1 } );
+	auto setup = []( Harness& h, float blendValue ) {
+		Neutral( h );
+		h.Set( P_DENSITY, 32.0f );
+		h.Set( P_POINT_SIZE, 16.0f );
+		h.Set( P_COLOR, 0.0f );
+		h.Set( P_DEPTH, 2.0f );
+		h.Set( P_GLOW, 40.0f );
+		h.Set( P_BLEND, blendValue );
+	};
+	Harness a( 320, 180 ), b( 320, 180 );
+	if( !a.Init() || !b.Init() )
+	{
+		std::printf( "FAIL could not init the depth-buffer harnesses\n" );
+		++failures;
+		return;
+	}
+	setup( a, 0.0f );
+	CHECK( a.Frame( stripes ) );
+	const std::vector< std::uint8_t > additive = a.pixels;
+	CHECK( !a.plugin.HasDepthBufferForTests() );
+	a.Set( P_BLEND, 1.0f );
+	CHECK( a.Frame( stripes ) );
+	CHECK( a.plugin.HasDepthBufferForTests() );
+	setup( b, 1.0f );
+	CHECK( b.Frame( stripes ) );
+	CHECK( b.plugin.HasDepthBufferForTests() );
+	CHECK( a.pixels == b.pixels );
+	CHECK( a.pixels != additive );
+	a.Set( P_BLEND, 0.0f );
+	CHECK( a.Frame( stripes ) );
+	CHECK( a.plugin.HasDepthBufferForTests() );
+	CHECK( a.pixels == additive );
+	a.Release();
+	b.Release();
+}
+
+// Brez velikosti: 1920x1080 in 2048x768. `bench WxH ...` (tools/bench.sh)
+// meri katere koli velikosti, npr. 3840x2160.
+static void Timing( int argc = 0, char** argv = nullptr )
+{
+	bool any = false;
+	for( int i = 2; i < argc; ++i )
+	{
+		int w = 0, hgt = 0;
+		if( std::sscanf( argv[ i ], "%dx%d", &w, &hgt ) == 2 && w > 0 && hgt > 0 )
+		{
+			TimingAt( w, hgt );
+			any = true;
+		}
+	}
+	if( any )
+		return;
 	TimingAt( 1920, 1080 );
 	TimingAt( 2048, 768 );
 }
@@ -1539,9 +1598,10 @@ int main( int argc, char** argv )
 		TestParameters();
 		TestPlugin();
 		TestOrbit();
+		TestDepthOnlyForSolid();
 		Snapshots();
 	}
-	Timing();
+	Timing( benchOnly ? argc : 0, argv );
 	std::printf( "LumaPoints tests: %d checks, %d failure(s)\n", checks, failures );
 	return failures == 0 ? 0 : 1;
 }

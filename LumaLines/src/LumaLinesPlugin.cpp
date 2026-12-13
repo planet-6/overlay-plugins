@@ -134,9 +134,10 @@ enum
 	UM_SPAN_U,
 	UM_SPAN_V,
 	UM_TAPS_U,
-	UM_TAPS_V
+	UM_TAPS_V,
+	UM_GENERAL_LOOP
 };
-const char* const kMapNames[] = { "InputTexture", "MaxUV", "TexelSize", "Samples", "Rows", "SpanU", "SpanV", "TapsU", "TapsV" };
+const char* const kMapNames[] = { "InputTexture", "MaxUV", "TexelSize", "Samples", "Rows", "SpanU", "SpanV", "TapsU", "TapsV", "GeneralLoop" };
 
 enum
 {
@@ -471,6 +472,7 @@ FFResult LumaLinesPlugin::InitGL( const FFGLViewportStruct* vp )
 
 	glGenFramebuffers( 1, &mapFbo );
 	glGenFramebuffers( 1, &linesFbo );
+	glGenFramebuffers( 1, &linesFboNoDepth );
 	glGenFramebuffers( 2, glowFbo );
 	glGenVertexArrays( 1, &emptyVao );
 
@@ -504,13 +506,21 @@ bool LumaLinesPlugin::EnsureBuffers( int width, int height, int samples, int row
 		glGetIntegerv( GL_RENDERBUFFER_BINDING, &savedRb );
 		glGenRenderbuffers( 1, &depthBuffer );
 		glBindRenderbuffer( GL_RENDERBUFFER, depthBuffer );
-		glRenderbufferStorage( GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height );
+		// 16 bitov je dovolj in da enake rezultate testa: globina je indeks
+		// vrstice (konstanten na vrstico), pri 480 vrsticah je razmik med
+		// vrsticama ~130 enot D16, pol vrstice odmika crte ~65 enot. Polovica
+		// pomnilnika in prenosa ob shranjevanju glede na 32-bitno globino.
+		glRenderbufferStorage( GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height );
 		glBindRenderbuffer( GL_RENDERBUFFER, static_cast< GLuint >( savedRb ) );
 
 		{
 			ScopedFBOBinding bind( linesFbo, ScopedFBOBinding::RB_REVERT );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, linesTexture, 0 );
 			glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthBuffer );
+		}
+		{
+			ScopedFBOBinding bind( linesFboNoDepth, ScopedFBOBinding::RB_REVERT );
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, linesTexture, 0 );
 		}
 		for( int i = 0; i < 2; ++i )
 		{
@@ -616,6 +626,7 @@ FFResult LumaLinesPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 			glUniform1i( mapLoc[ UM_TAPS_U ], TapsFor( 2.0f * spanU * static_cast< float >( input.Width ), 2, 9 ) );
 			// Up, taps sit at band-fraction centres, so one per 2 px of band.
 			glUniform1i( mapLoc[ UM_TAPS_V ], std::min( std::max( static_cast< int >( std::ceil( spanV * static_cast< float >( input.Height ) ) ), 2 ), 5 ) );
+			glUniform1i( mapLoc[ UM_GENERAL_LOOP ], generalMapLoopForTests ? 1 : 0 );
 			PROFILE_BEGIN( kProfileMap )
 			quad.Draw();
 			PROFILE_END()
@@ -623,7 +634,8 @@ FFResult LumaLinesPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 
 		// ---- 2. The raster: skirts into depth, then the lines ----
 		{
-			OffscreenTarget target( linesFbo, width, height );
+			// Show ne potrebuje globine: FBO brez nje, da se ne nalaga in shranjuje.
+			OffscreenTarget target( hide ? linesFbo : linesFboNoDepth, width, height );
 			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 			glClearDepth( 1.0 );
 			glDepthMask( GL_TRUE );
@@ -776,8 +788,9 @@ FFResult LumaLinesPlugin::DeInitGL()
 	ReleaseBuffers();
 	glDeleteFramebuffers( 1, &mapFbo );
 	glDeleteFramebuffers( 1, &linesFbo );
+	glDeleteFramebuffers( 1, &linesFboNoDepth );
 	glDeleteFramebuffers( 2, glowFbo );
-	mapFbo = linesFbo = glowFbo[ 0 ] = glowFbo[ 1 ] = 0;
+	mapFbo = linesFbo = linesFboNoDepth = glowFbo[ 0 ] = glowFbo[ 1 ] = 0;
 	if( emptyVao != 0 )
 		glDeleteVertexArrays( 1, &emptyVao );
 	emptyVao = 0;

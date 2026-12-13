@@ -442,14 +442,11 @@ bool LumaHeatPlugin::EnsureBuffers( int width, int height )
 	blurH           = MakeTexture( width, height, GL_RG16F, GL_RG, GL_HALF_FLOAT );
 	lumaFrames[ 0 ] = MakeTexture( width, height, GL_RG16F, GL_RG, GL_HALF_FLOAT );
 	lumaFrames[ 1 ] = MakeTexture( width, height, GL_RG16F, GL_RG, GL_HALF_FLOAT );
-	trail[ 0 ]      = MakeTexture( width, height, GL_R16F, GL_RED, GL_HALF_FLOAT );
-	trail[ 1 ]      = MakeTexture( width, height, GL_R16F, GL_RED, GL_HALF_FLOAT );
 	fboBlurH        = MakeFramebuffer( blurH );
 	for( int i = 0; i < 2; ++i )
-	{
-		fboLuma[ i ]  = MakeFramebuffer( lumaFrames[ i ] );
-		fboTrail[ i ] = MakeFramebuffer( trail[ i ] );
-	}
+		fboLuma[ i ] = MakeFramebuffer( lumaFrames[ i ] );
+	// Sledi gibanja (trail[]) nastanejo šele, ko je Motion prvič vklopljen
+	// (EnsureTrail): pri privzetem Motion 0 jih ni treba držati v VRAM.
 	bufferWidth     = width;
 	bufferHeight    = height;
 	needReset       = true;
@@ -458,6 +455,21 @@ bool LumaHeatPlugin::EnsureBuffers( int width, int height )
 	std::snprintf( buf, sizeof( buf ), "LumaHeat: buffers %dx%d", width, height );
 	FFGLLog::LogToHost( buf );
 	return true;
+}
+
+// Ob prvem vklopu Motion (in po vsaki ponovni alokaciji bufferjev). Takoj za
+// tem vedno sledi ClearMotion: ob prvem vklopu je motionWasOn false, po
+// ponovni alokaciji je needReset true. Zato je vsebina enaka kot prej, ko so
+// sledi obstajale od začetka in bile ob vklopu pobrisane.
+void LumaHeatPlugin::EnsureTrail()
+{
+	if( trail[ 0 ] != 0 )
+		return;
+	for( int i = 0; i < 2; ++i )
+	{
+		trail[ i ]    = MakeTexture( bufferWidth, bufferHeight, GL_R16F, GL_RED, GL_HALF_FLOAT );
+		fboTrail[ i ] = MakeFramebuffer( trail[ i ] );
+	}
 }
 
 void LumaHeatPlugin::ReleaseBuffers()
@@ -481,10 +493,16 @@ void LumaHeatPlugin::ReleaseBuffers()
 }
 
 // Only called inside ProcessOpenGL, between HostState's capture and restore.
+//
+// Vsak prehod prepiše vsak teksel cilja (zaslonski pravokotnik, brez
+// mešanja), zato stara vsebina ni nikoli potrebna: glClear pove ploščičnemu
+// GPU, naj je ne nalaga iz pomnilnika. Barva brisanja je za te prehode
+// vseeno katera (gostiteljeva ostane); ClearMotion jo nastavi na 0.
 void LumaHeatPlugin::BindTarget( GLuint framebuffer ) const
 {
 	glBindFramebuffer( GL_FRAMEBUFFER, framebuffer );
 	glViewport( 0, 0, bufferWidth, bufferHeight );
+	glClear( GL_COLOR_BUFFER_BIT );
 }
 
 void LumaHeatPlugin::ClearMotion()
@@ -493,10 +511,7 @@ void LumaHeatPlugin::ClearMotion()
 	glGetFloatv( GL_COLOR_CLEAR_VALUE, savedClear );
 	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 	for( GLuint framebuffer : fboTrail )
-	{
-		BindTarget( framebuffer );
-		glClear( GL_COLOR_BUFFER_BIT );
-	}
+		BindTarget( framebuffer );// BindTarget pobriše, tu z 0
 	glClearColor( savedClear[ 0 ], savedClear[ 1 ], savedClear[ 2 ], savedClear[ 3 ] );
 }
 
@@ -611,6 +626,7 @@ FFResult LumaHeatPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		PROFILE_PASS( 2, true );
 		if( motionOn )
 		{
+			EnsureTrail();
 			if( noHistory || !motionWasOn )
 				ClearMotion();// stale heat from before the gap / before Motion was turned up
 

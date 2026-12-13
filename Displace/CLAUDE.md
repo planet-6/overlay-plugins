@@ -130,7 +130,7 @@ texture, time driven by hand through `SetClockForTests`. Displacement is
 *measured*: a "coordinate picture" (R = x, G = y, float) comes back holding
 where each pixel was sampled from.
 
-183 checks: DisplaceMath; defaults, labels ("Period (beats)"), clamping, NaN,
+199 checks: DisplaceMath; defaults, labels ("Period (beats)"), clamping, NaN,
 unknown indices; Amount 0 and Mix 0 bit-exact (float and 8-bit); noise RMS
 0.40 × Amount and never past it, linear in Amount; Scale doubles the
 smoothness; Detail continuous; curl divergence 0.002 vs gradient 0.13;
@@ -206,6 +206,15 @@ now 1 MB at the defaults, +1.4 MB once Luma is used, +33 MB once Smear is.
 - *Uniform locations cached at InitGL* (the SDK's `Set( name )` calls
   `glGetUniformLocation` every time: 29 per frame). CPU only.
 - *Output pass reads the untouched input only when Mix < 100.*
+
+- *4K pass (2026-12-13), output byte-identical* (A/B: HEAD and new build alternated in separate processes, 16 moving 4K/1080p frames, every output frame of 8 settings compared byte for byte: identical.): one FBO
+  per render target (attached once when the texture is made, no per-pass
+  attach/detach), and every offscreen pass **clears its target first**
+  (each overwrites every texel; the clear spares the tile GPU loading the old
+  contents). Default 1080p 0.29 -> 0.23 ms, 4K 0.85 -> 0.77; Smear 2 1080p
+  0.69 -> 0.63; Luma 0.38 -> 0.31. The default frame is now ~1.05-1.25x a
+  plain copy pass. Isolated-frame CPU +0.05 ms (driver clear setup after a
+  glFinish), back to back unchanged.
 
 **Already optimal, left as is:** no CPU↔GPU sync anywhere on the render path;
 no per-frame allocation (buffers only on resize / first use); the field at ¼

@@ -18,6 +18,8 @@ uniform vec4 Color;               // premultiplied
 uniform float Dim;
 uniform float Mix;                // 0..1
 uniform int HasOverlay;
+uniform vec4 OverlayBox;          // x0, y0, x1, y1 v pikslih pokrivnega bufferja: zunaj ni nobene oznake
+uniform vec2 OverlaySize;         // velikost pokrivnega bufferja v pikslih
 
 in vec2 uv;
 out vec4 fragColor;
@@ -36,7 +38,14 @@ void main()
 	else
 		base = source;
 
-	vec3 overlay = HasOverlay == 1 ? texture( OverlayTexture, uv ).rgb : vec3( 0.0 );
+	// Zunaj OverlayBox ni nobene oznake (tam bi prebrali 0), zato tam pokrivnega
+	// bufferja ne beremo: ta del sličice se zato tudi ne briše (škarje).
+	vec2 px      = uv * OverlaySize;
+	bool inBox   = all( greaterThanEqual( px, OverlayBox.xy ) ) && all( lessThan( px, OverlayBox.zw ) );
+	// texelFetch: branje v neenotni veji (inBox), zato brez odvodov. Buffer je
+	// NEAREST brez mipov in iste velikosti kot izhod, piksel px je texel
+	// floor( px ), torej isti, ki bi ga prebral texture( uv ).
+	vec3 overlay = HasOverlay == 1 && inBox ? texelFetch( OverlayTexture, ivec2( px ), 0 ).rgb : vec3( 0.0 );
 
 	if( FillMode == 1 )
 		base = base * ( 1.0 - 0.25 * overlay.g * Color.a ) + Color * 0.25 * overlay.g;

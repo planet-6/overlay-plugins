@@ -43,6 +43,12 @@ public:
 		GLint       location;
 	};
 	std::vector< UniformForTests > UniformLocationsForTests() const;
+	// Testni kavelj: luma map vedno po splosni zanki (GeneralLoop = 1), da
+	// test primerja razvite poti z njo; ter tekstura mape in njena velikost.
+	bool   generalMapLoopForTests = false;
+	GLuint LumaMapForTests() const { return lumaMap; }
+	int    MapSamplesForTests() const { return mapSamples; }
+	int    MapRowsForTests() const { return mapRows; }
 
 #ifdef LUMALINES_PROFILE
 	// Test-only GPU timing per pass (tools/run_tests.sh defines the macro; the
@@ -79,6 +85,10 @@ private:
 	// the driver revalidate the framebuffer four times a frame.
 	GLuint mapFbo       = 0;
 	GLuint linesFbo     = 0;
+	// Isti linesTexture brez globinske priloge, za Hidden Lines = Show: tam se
+	// globina ne uporablja, s prilogo pa bi jo gonilnik vsako sliko nalozil in
+	// shranil (pri 4K 2 x 33 MB prenosa za nic).
+	GLuint linesFboNoDepth = 0;
 	GLuint glowFbo[ 2 ] = { 0, 0 };
 	GLuint emptyVao     = 0;// core profile refuses glDrawArrays with no VAO bound, even with no attributes
 	GLuint lumaMap      = 0;// samples x rows, RGBA16F
@@ -91,7 +101,7 @@ private:
 	// Uniform locations, looked up once at InitGL. FFGLShader::Set calls
 	// glGetUniformLocation on every call -- 37 string lookups a frame for
 	// nothing. Indices are the U_* enums in LumaLinesPlugin.cpp.
-	static constexpr int kMapUniforms    = 9;
+	static constexpr int kMapUniforms    = 10;
 	static constexpr int kLinesUniforms  = 18;
 	static constexpr int kBlurUniforms   = 2;
 	static constexpr int kOutputUniforms = 8;

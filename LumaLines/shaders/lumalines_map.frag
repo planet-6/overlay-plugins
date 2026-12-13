@@ -19,8 +19,44 @@ uniform float SpanU;           // half the box across, in u
 uniform float SpanV;           // half the box up, in v
 uniform int TapsU;             // 2..9: one tap per ~2 input px of the box (linear
 uniform int TapsV;             // 2..5   filtering averages the pixel pair between)
+uniform int GeneralLoop;       // samo testi: 1 = vedno splosna zanka (primerjava poti)
 
 out vec4 fragColor;
+
+// Clamped to the picture: past it lies the padding of the hardware texture
+// (Difference's edge bug), not more picture. `precise` na polozajih in vsoti
+// prepove prevajalniku drugacno zdruzevanje mnozenj in sestevanj, zato dasta
+// splosna zanka in razvite zanke spodaj isti rezultat po specifikaciji GLSL,
+// ne le po danasnjem prevajalniku.
+#define TAP_POSITION( a, b )                                                                         \
+	precise float du = ( float( a ) / float( TapsU - 1 ) * 2.0 - 1.0 ) * SpanU;                      \
+	precise float dv = ( ( float( b ) + 0.5 ) / float( TapsV ) * 2.0 - 1.0 ) * SpanV;                \
+	precise vec2  p  = clamp( vec2( u + du, v + dv ), TexelSize * 0.5, vec2( 1.0 ) - TexelSize * 0.5 );
+
+// Splosna zanka: en odtipek za drugim.
+#define SUM_GENERAL()                                                                                \
+	for( int a = 0; a < TapsU; ++a )                                                                 \
+		for( int b = 0; b < TapsV; ++b )                                                             \
+		{                                                                                            \
+			TAP_POSITION( a, b )                                                                     \
+			sum += texture( InputTexture, p * MaxUV );                                               \
+		}
+
+// Razvita zanka za TapsV = N: odtipki stolpca se najprej preberejo v polje
+// (stalna meja, zato gredo vsi hkrati na pot), nato sestejejo v istem vrstnem
+// redu kot v splosni zanki. Pri 4K prehod tako ne caka na vsako branje.
+#define SUM_COLUMNS( N )                                                                             \
+	for( int a = 0; a < TapsU; ++a )                                                                 \
+	{                                                                                                \
+		vec4 t[ N ];                                                                                 \
+		for( int b = 0; b < N; ++b )                                                                 \
+		{                                                                                            \
+			TAP_POSITION( a, b )                                                                     \
+			t[ b ] = texture( InputTexture, p * MaxUV );                                             \
+		}                                                                                            \
+		for( int b = 0; b < N; ++b )                                                                 \
+			sum += t[ b ];                                                                           \
+	}
 
 void main()
 {
@@ -31,18 +67,20 @@ void main()
 	float u = float( j ) / float( Samples - 1 );
 	float v = ( float( r ) + 0.5 ) / float( Rows );
 
-	vec4 sum = vec4( 0.0 );
-	for( int a = 0; a < TapsU; ++a )
-	{
-		float du = ( float( a ) / float( TapsU - 1 ) * 2.0 - 1.0 ) * SpanU;
-		for( int b = 0; b < TapsV; ++b )
-		{
-			float dv = ( ( float( b ) + 0.5 ) / float( TapsV ) * 2.0 - 1.0 ) * SpanV;
-			// Clamped to the picture: past it lies the padding of the hardware
-			// texture (Difference's edge bug), not more picture.
-			vec2 p = clamp( vec2( u + du, v + dv ), TexelSize * 0.5, vec2( 1.0 ) - TexelSize * 0.5 );
-			sum += texture( InputTexture, p * MaxUV );
-		}
-	}
+	// CPU vedno poslje TapsV 2..5; test TestMapTapPaths primerja vsako
+	// razvito pot s splosno zanko (GeneralLoop = 1), bit za bitom.
+	precise vec4 sum = vec4( 0.0 );
+	if( GeneralLoop != 0 )
+		SUM_GENERAL()
+	else if( TapsV == 5 )
+		SUM_COLUMNS( 5 )
+	else if( TapsV == 4 )
+		SUM_COLUMNS( 4 )
+	else if( TapsV == 3 )
+		SUM_COLUMNS( 3 )
+	else if( TapsV == 2 )
+		SUM_COLUMNS( 2 )
+	else
+		SUM_GENERAL()
 	fragColor = sum / float( TapsU * TapsV );
 }

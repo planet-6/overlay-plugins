@@ -729,6 +729,52 @@ static void TestOverlay()
 	BuildOverlay( tracks, p, out, 5 );
 	CHECK( out.size() == 5 );
 
+	// OverlayBounds: zajame vsak četverokotnik (z rezervo), obrezan na sliko.
+	{
+		int box[ 4 ] = { 9, 9, 9, 9 };
+		OverlayBounds( {}, 1920, 1080, box );
+		CHECK( box[ 0 ] == 0 && box[ 1 ] == 0 && box[ 2 ] == 0 && box[ 3 ] == 0 );// prazno
+		Instance seg = { { 100.0f, 200.0f, 300.0f, 200.0f }, { 1.0f, 1.0f, static_cast< float >( kKindSegment ), 0.0f } };
+		OverlayBounds( { seg }, 1920, 1080, box );
+		// doseg 1 + 1 px, po osi največ 2 * doseg + 1 = 5 px
+		CHECK( box[ 0 ] <= 98 && box[ 1 ] <= 198 && box[ 2 ] >= 302 && box[ 3 ] >= 202 );
+		CHECK( box[ 0 ] >= 90 && box[ 2 ] <= 310 );
+		Instance ring = { { 1900.0f, 10.0f, 50.0f, 0.0f }, { 1.0f, 1.0f, static_cast< float >( kKindRing ), 0.0f } };
+		OverlayBounds( { seg, ring }, 1920, 1080, box );
+		CHECK( box[ 0 ] <= 98 && box[ 1 ] == 0 && box[ 2 ] == 1920 && box[ 3 ] >= 202 );// obrezano
+		Instance off = { { 3000.0f, 3000.0f, 3100.0f, 3100.0f }, { 1.0f, 1.0f, static_cast< float >( kKindFill ), 0.0f } };
+		OverlayBounds( { off }, 1920, 1080, box );
+		CHECK( box[ 2 ] - box[ 0 ] <= 0 );// vse zunaj slike: nič
+		Instance bad = { { NAN, 0.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, static_cast< float >( kKindSegment ), 0.0f } };
+		OverlayBounds( { bad }, 1920, 1080, box );
+		CHECK( box[ 0 ] == 0 && box[ 1 ] == 0 && box[ 2 ] == 1920 && box[ 3 ] == 1080 );// nekončno: cela slika
+		Instance badWidth = { { 100.0f, 200.0f, 300.0f, 200.0f }, { NAN, 1.0f, static_cast< float >( kKindSegment ), 0.0f } };
+		OverlayBounds( { badWidth }, 1920, 1080, box );
+		CHECK( box[ 0 ] == 0 && box[ 1 ] == 0 && box[ 2 ] == 1920 && box[ 3 ] == 1080 );// nekončna širina: cela slika
+		// Vse instance iz BuildOverlay so znotraj (oglišča po blobtrack_overlay.vert).
+		p.lines  = kLinesAll;
+		p.labels = kLabelsAll;
+		p.fill   = kFillTint;
+		p.style  = kStyleCrosshair;
+		BuildOverlay( tracks, p, out, 10000 );
+		OverlayBounds( out, 1920, 1080, box );
+		bool inside = !out.empty();
+		for( const Instance& in : out )
+		{
+			const int kind = static_cast< int >( in.b[ 2 ] + 0.5f );
+			if( kind == kKindRing )
+				inside = inside && in.a[ 0 ] - in.a[ 2 ] >= box[ 0 ] && in.a[ 0 ] + in.a[ 2 ] <= box[ 2 ];
+			else if( kind != kKindSegment )
+				inside = inside && std::max( 0.0f, in.a[ 0 ] ) >= box[ 0 ] && std::min( 1920.0f, in.a[ 2 ] ) <= box[ 2 ] &&
+				         std::max( 0.0f, in.a[ 1 ] ) >= box[ 1 ] && std::min( 1080.0f, in.a[ 3 ] ) <= box[ 3 ];
+		}
+		CHECK( inside );
+		p.lines  = kLinesNone;
+		p.labels = kLabelsNone;
+		p.fill   = kFillNone;
+		p.style  = kStyleBox;
+	}
+
 	// Label placement: above the box, inside the frame, whole pixels.
 	{
 		OverlayParams q;

@@ -44,7 +44,7 @@ Per frame, in `ProcessOpenGL`:
    greedy nearest-neighbour matching, then `BuildOverlay` → one 32-byte
    instance per box edge / ring / connection / glyph / fill.
 5. **GPU overlay** — one `glDrawArraysInstanced` (4-vertex strip per mark,
-   `blobtrack_overlay.vert/.frag`) into an output-sized `RGBA8` coverage
+   `blobtrack_overlay.vert/.frag`) into an output-sized `RGBA8` (`RG8` with Labels None) coverage
    buffer with **`GL_MAX` blending**: R = lines + text, G = fill, B = the dark
    halo round the text.
 6. **Output** (`blobtrack_output.frag`) into the host FBO, blending off:
@@ -197,7 +197,7 @@ shaders in an offscreen CGL 4.1 context: a host FBO bound, the picture in a
 padded power-of-two texture with yellow padding, non-default host GL state
 (program, VAO, array buffer, pack alignment 8, unit 1 active, a texture on
 unit 0, depth test, blend `SRC_ALPHA, ONE`, a clear colour) that must come back
-exactly, time driven by hand. **295 checks**, 0 failures:
+exactly, time driven by hand. **302 checks**, 0 failures:
 
 - time units, BPM, smoothing composition, KeepFactor at 24/60/144 fps, reset;
 - labelling: exact boxes and centroids, both diagonals, U and comb shapes
@@ -300,6 +300,24 @@ nothing measurable; the GPU time is the overlay clear + instanced draw at
 output size and the output pass (two full-frame reads, one write) — about
 three copy passes. The 64-blob case is dominated by 2 016 All-lines segments
 (oriented quads, so a long diagonal only shades its own few pixels).
+
+**4K pass (2026-12-13), output byte-identical** (A/B against HEAD in separate
+processes, 11 settings incl. Labels toggling every 4 frames and a blob count
+that empties and moves the marks, every output frame at 1080p and 4K compared
+byte for byte):
+
+- **The coverage buffer is RG8 while Labels is None**: only glyphs write the
+  halo channel (B), so it is exactly 0 then, and RG8 reads it as 0. Half the
+  overlay's memory and traffic (16 instead of 32 MB at 4K); switching Labels
+  on or off reallocates it in the right format.
+- **The marks' bounding box** (`BlobMath::OverlayBounds`, conservative: each
+  instance's quad from `blobtrack_overlay.vert` plus a margin, clipped to the
+  frame) scissors the overlay clear and draw, and the output pass skips the
+  coverage fetch outside it (`OverlayBox`), where the buffer would read 0.
+  The scissored clear measured faster than a full one here.
+- 1080p defaults 0.42 -> 0.38 ms; 4K defaults 1.38 -> 1.22, Labels None
+  1.37 -> 1.05, two boxes without lines or labels 1.36 -> 0.94 (lowest p10 of
+  3 alternated rounds). 64 blobs with All lines covers the frame: unchanged.
 
 Not optimised, deliberately: the output-sized coverage buffer (drawing the
 marks straight into the host FBO would save one full-frame clear + read,

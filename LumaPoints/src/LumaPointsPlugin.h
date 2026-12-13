@@ -41,6 +41,7 @@ public:
 	void   SetClockForTests( std::function< double() > clock );
 	double OrbitPhaseForTests() const { return orbitPhase; }
 	int    PointCountForTests() const { return lastPointCount; }
+	bool   HasDepthBufferForTests() const { return depthBuffer != 0; }// globina le za Solid
 	// Vse lokacije uniform, shranjene ob InitGL (senclnik, ime, lokacija).
 	struct UniformForTests
 	{
@@ -72,7 +73,7 @@ private:
 	void   AddRangedParam( unsigned int index, const char* name, float defaultValue, float lo, float hi );
 	void   UpdatePeriodDisplayName();
 	double NowSeconds() const;
-	bool   EnsureBuffers( int width, int height, int cols, int rows );
+	bool   EnsureBuffers( int width, int height, int cols, int rows, bool needDepth );
 	void   ReleaseBuffers();
 
 	ffglex::FFGLShader     mapShader;   // input -> point map
@@ -84,12 +85,16 @@ private:
 	// One FBO per target, attachments set once in EnsureBuffers, never
 	// re-attached per frame (the pack's 2026-12-02 performance review).
 	GLuint mapFbo        = 0;
-	GLuint pointsFbo     = 0;
+	GLuint pointsFbo     = 0;// pointsTexture + depthBuffer, samo za Blend = Solid
+	// Isti pointsTexture brez globine, za Additive: tam se globina ne
+	// uporablja, s prilogo pa bi jo gonilnik vsako sliko nalozil in shranil
+	// (pri 4K 2 x 33 MB prenosa za nic).
+	GLuint pointsFboNoDepth = 0;
 	GLuint glowFbo[ 2 ]  = { 0, 0 };
 	GLuint emptyVao      = 0;// core profile refuses glDrawArrays with no VAO bound, even with no attributes
 	GLuint pointMap      = 0;// cols x rows, RGBA16F
 	GLuint pointsTexture = 0;// viewport size, RGBA8 premultiplied
-	GLuint depthBuffer   = 0;// viewport size, for Blend = Solid
+	GLuint depthBuffer   = 0;// velikost viewporta, za Blend = Solid; ustvarjen sele ob prvem Solid (pri 4K 33 MB)
 	GLuint glow[ 2 ]     = { 0, 0 };// half size ping-pong
 	int    bufferWidth = 0, bufferHeight = 0;
 	int    mapCols = 0, mapRows = 0;

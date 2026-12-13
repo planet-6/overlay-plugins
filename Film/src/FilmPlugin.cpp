@@ -87,21 +87,29 @@ GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum type )
 
 }// namespace
 
-// All of a frame's offscreen passes run inside one OffscreenPasses scope: it
-// saves the host's draw/read FBO, viewport and blend state once, binds our
-// FBO with blending off, and restores everything when it goes out of scope,
-// so the output pass draws exactly where the host expects. Target() attaches
-// up to three of our textures (MRT for the highlights pass) and sets the
+// Vsi prehodi sličice izven zaslona tečejo v enem obsegu OffscreenPasses: ta
+// enkrat shrani gostiteljev draw/read FBO, viewport in mešanje, mešanje
+// izklopi in ob koncu obsega vse vrne, da izhodni prehod riše natanko tja,
+// kamor gostitelj pričakuje. Target() veže enega od naših FBO-jev in nastavi
 // viewport.
 //
 // One scope per frame rather than Difference's one OffscreenTarget per pass:
 // Film runs up to 13 offscreen passes, and per pass that was four state
 // queries plus binding the host FBO back in between our own passes.
+//
+// Vsak nabor ciljev ima svoj FBO s teksturami, pripetimi ob alokaciji (prej
+// je en FBO na prehod pripenjal in odpenjal do tri teksture). V prehodu so
+// le teksture, ki jih piše: nobena izklopljena priponka, ki bi jo gonilnik
+// morda vseeno naložil in shranil. Vsak prehod prepiše
+// vsak teksel svojih ciljev (zaslonski pravokotnik, brez mešanja), zato
+// Target() cilje pobriše: ploščični GPU potem njihove stare vsebine ne
+// nalaga iz pomnilnika. Barva brisanja je vseeno katera (gostiteljeva
+// ostane); ClearTrails jo za brisanje sledi nastavi na 0.
 class OffscreenPasses
 {
 public:
-	explicit OffscreenPasses( GLuint fbo ) :
-		fboScope( fbo, ScopedFBOBinding::RB_REVERT )
+	explicit OffscreenPasses( GLuint firstFbo ) :
+		fboScope( firstFbo, ScopedFBOBinding::RB_REVERT )
 	{
 		glGetIntegerv( GL_VIEWPORT, savedViewport );
 		blendWasOn = glIsEnabled( GL_BLEND );
@@ -110,44 +118,55 @@ public:
 	}
 	~OffscreenPasses()
 	{
-		for( int i = 0; i < 3; ++i )
-			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, 0, 0 );
 		fboScope.EndScope();
 		glViewport( savedViewport[ 0 ], savedViewport[ 1 ], savedViewport[ 2 ], savedViewport[ 3 ] );
 		if( blendWasOn )
 			glEnable( GL_BLEND );
 	}
 
-	// texture0..2 go to colour attachments 0..2 (fragment outputs at
-	// locations 0..2); a 0 leaves that output unwritten.
-	void Target( int width, int height, GLuint texture0, GLuint texture1 = 0, GLuint texture2 = 0 )
+	void Target( GLuint fbo, int width, int height )
 	{
-		const GLuint textures[ 3 ] = { texture0, texture1, texture2 };
-		GLenum       buffers[ 3 ]  = { GL_NONE, GL_NONE, GL_NONE };
-		int          count         = 1;
-		for( int i = 0; i < 3; ++i )
-		{
-			if( textures[ i ] != attached[ i ] )
-			{
-				glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, textures[ i ], 0 );
-				attached[ i ] = textures[ i ];
-			}
-			if( textures[ i ] != 0 )
-			{
-				buffers[ i ] = GL_COLOR_ATTACHMENT0 + i;
-				count        = i + 1;
-			}
-		}
-		glDrawBuffers( count, buffers );
+		glBindFramebuffer( GL_FRAMEBUFFER, fbo );
 		glViewport( 0, 0, width, height );
+		glClear( GL_COLOR_BUFFER_BIT );
 	}
 
 private:
 	ScopedFBOBinding fboScope;
 	GLint            savedViewport[ 4 ] = { 0, 0, 0, 0 };
 	GLboolean        blendWasOn         = GL_FALSE;
-	GLuint           attached[ 3 ]      = { 0, 0, 0 };
 };
+
+namespace
+{
+// FBO s teksturami na izhodih 0..2 (0 = izhod brez teksture), pripetimi
+// enkrat; glDrawBuffers vklopi natanko pripete. Vezava pred klicem se vrne.
+GLuint MakeFbo( GLuint texture0, GLuint texture1 = 0, GLuint texture2 = 0 )
+{
+	GLuint fbo = 0;
+	glGenFramebuffers( 1, &fbo );
+	ScopedFBOBinding bind( fbo, ScopedFBOBinding::RB_REVERT );
+	const GLuint textures[ 3 ] = { texture0, texture1, texture2 };
+	GLenum       buffers[ 3 ]  = { GL_NONE, GL_NONE, GL_NONE };
+	int          count         = 1;
+	for( int i = 0; i < 3; ++i )
+		if( textures[ i ] != 0 )
+		{
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, textures[ i ], 0 );
+			buffers[ i ] = GL_COLOR_ATTACHMENT0 + i;
+			count        = i + 1;
+		}
+	glDrawBuffers( count, buffers );
+	const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
+	if( status != GL_FRAMEBUFFER_COMPLETE )
+	{
+		char warn[ 128 ];
+		std::snprintf( warn, sizeof( warn ), "Film: WARNING framebuffer incomplete after allocation (status 0x%04x)", static_cast< unsigned >( status ) );
+		FFGLLog::LogToHost( warn );
+	}
+	return fbo;
+}
+}// namespace
 
 static CFFGLPluginInfo PluginInfo(
 	PluginFactory< FilmPlugin >,
@@ -305,7 +324,6 @@ FFResult FilmPlugin::InitGL( const FFGLViewportStruct* vp )
 		DeInitGL();
 		return FF_FAIL;
 	}
-	glGenFramebuffers( 1, &fbo );
 	CacheUniformLocations();
 
 	FFGLLog::LogToHost( "Film: InitGL OK" );
@@ -381,6 +399,23 @@ bool FilmPlugin::EnsureBuffers( int width, int height )
 	trail[ 1 ]        = makeTarget( levelWidth[ 0 ], levelHeight[ 0 ] );
 	currentHighlights = makeTarget( levelWidth[ 0 ], levelHeight[ 0 ] );
 
+	// Prehod svetlih delov piše na izhode 0..2 sled (ping-pong), to sličico in
+	// nivo 0; vsak nabor, ki ga uporablja, ima svoj FBO.
+	for( int n = 0; n < 2; ++n )
+	{
+		highlightFbo[ n ]  = MakeFbo( trail[ n ], currentHighlights, down[ 0 ] );// Trails in Glow/Halation
+		trailsOnlyFbo[ n ] = MakeFbo( trail[ n ], currentHighlights );
+		trailClearFbo[ n ] = MakeFbo( trail[ n ] );
+	}
+	bloomOnlyFbo = MakeFbo( 0, 0, down[ 0 ] );
+	downFbo.assign( down.size(), 0 );
+	upFbo.assign( up.size(), 0 );
+	for( size_t k = 1; k < down.size(); ++k )
+		downFbo[ k ] = MakeFbo( down[ k ] );
+	for( size_t k = 0; k < up.size(); ++k )
+		if( up[ k ] != 0 )
+			upFbo[ k ] = MakeFbo( up[ k ] );
+
 	bufferWidth  = width;
 	bufferHeight = height;
 	needReset    = true;
@@ -399,6 +434,24 @@ void FilmPlugin::ReleaseBuffers()
 			glDeleteTextures( 1, &texture );
 		texture = 0;
 	};
+	auto releaseFbo = []( GLuint& fbo ) {
+		if( fbo != 0 )
+			glDeleteFramebuffers( 1, &fbo );
+		fbo = 0;
+	};
+	for( int n = 0; n < 2; ++n )
+	{
+		releaseFbo( highlightFbo[ n ] );
+		releaseFbo( trailsOnlyFbo[ n ] );
+		releaseFbo( trailClearFbo[ n ] );
+	}
+	releaseFbo( bloomOnlyFbo );
+	for( GLuint& fbo : downFbo )
+		releaseFbo( fbo );
+	for( GLuint& fbo : upFbo )
+		releaseFbo( fbo );
+	downFbo.clear();
+	upFbo.clear();
 	release( trail[ 0 ] );
 	release( trail[ 1 ] );
 	release( currentHighlights );
@@ -420,8 +473,8 @@ void FilmPlugin::ClearTrails( OffscreenPasses& passes )
 	GLfloat savedClear[ 4 ] = { 0, 0, 0, 0 };
 	glGetFloatv( GL_COLOR_CLEAR_VALUE, savedClear );
 	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-	passes.Target( levelWidth[ 0 ], levelHeight[ 0 ], trail[ 0 ], trail[ 1 ] );
-	glClear( GL_COLOR_BUFFER_BIT );
+	for( int n = 0; n < 2; ++n )
+		passes.Target( trailClearFbo[ n ], levelWidth[ 0 ], levelHeight[ 0 ] );// pobriše z 0
 	glClearColor( savedClear[ 0 ], savedClear[ 1 ], savedClear[ 2 ], savedClear[ 3 ] );
 }
 
@@ -436,7 +489,7 @@ void FilmPlugin::RenderPyramid( OffscreenPasses& passes, float glowSpread, float
 		ScopedSamplerActivation activate0( 0 );
 		for( int k = 1; k < levels; ++k )
 		{
-			passes.Target( levelWidth[ k ], levelHeight[ k ], down[ k ] );
+			passes.Target( downFbo[ k ], levelWidth[ k ], levelHeight[ k ] );
 			Scoped2DTextureBinding bind0( down[ k - 1 ] );
 			glUniform2f( downLoc.sourceTexel, 1.0f / static_cast< float >( levelWidth[ k - 1 ] ), 1.0f / static_cast< float >( levelHeight[ k - 1 ] ) );
 			quad.Draw();
@@ -453,7 +506,7 @@ void FilmPlugin::RenderPyramid( OffscreenPasses& passes, float glowSpread, float
 		GLuint coarse = down[ levels - 1 ];
 		for( int k = levels - 2; k >= 1; --k )
 		{
-			passes.Target( levelWidth[ k ], levelHeight[ k ], up[ k ] );
+			passes.Target( upFbo[ k ], levelWidth[ k ], levelHeight[ k ] );
 			ScopedSamplerActivation activate0( 0 );
 			Scoped2DTextureBinding  bind0( down[ k ] );
 			ScopedSamplerActivation activate1( 1 );
@@ -531,7 +584,7 @@ FFResult FilmPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const bool offscreen = useTrails || useBloom || needReset;
 	if( offscreen )
 	{
-		OffscreenPasses passes( fbo );
+		OffscreenPasses passes( highlightFbo[ current ] );
 
 		// After a gap, a resize, or Trails switched back on: no stale afterimage.
 		if( needReset || ( useTrails && !trailsWereOn ) )
@@ -544,7 +597,8 @@ FFResult FilmPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		if( useTrails || useBloom )
 		{
 			const int next = 1 - current;
-			passes.Target( levelWidth[ 0 ], levelHeight[ 0 ], useTrails ? trail[ next ] : 0, useTrails ? currentHighlights : 0, useBloom ? down[ 0 ] : 0 );
+			const GLuint target = useTrails ? ( useBloom ? highlightFbo[ next ] : trailsOnlyFbo[ next ] ) : bloomOnlyFbo;
+			passes.Target( target, levelWidth[ 0 ], levelHeight[ 0 ] );
 			ScopedShaderBinding     shaderBinding( highlightShader.GetGLID() );
 			ScopedSamplerActivation activate0( 0 );
 			Scoped2DTextureBinding  bind0( input.Handle );
@@ -674,9 +728,6 @@ FFResult FilmPlugin::DeInitGL()
 	stageQueries[ 0 ] = 0;
 #endif
 	ReleaseBuffers();
-	if( fbo != 0 )
-		glDeleteFramebuffers( 1, &fbo );
-	fbo = 0;
 	highlightShader.FreeGLResources();
 	downShader.FreeGLResources();
 	upShader.FreeGLResources();
