@@ -19,14 +19,14 @@ were learned there the hard way.
 | `Difference/` | P6 Overlay Diff | `P6DF` | 89 | ~2.4× a plain copy pass (2 passes) |
 | `Film/` | P6 Overlay Film | `P6FM` | 181 | ~0.8 ms (was 1.2–1.4) |
 | `Displace/` | P6 Overlay Fluid | `P6DP` | 183 | ~0.3 ms; heavy Smear ~0.9 |
-| `SlitScan/` | P6 Overlay Slit | `P6SS` | 241 | ~0.5 ms, 303 MB VRAM |
+| `SlitScan/` | P6 Overlay Slit | `P6SS` | 275 | ~0.5 ms, 303 MB VRAM |
 | `LumaHeat/` | P6 Overlay Heat | `P6LH` | 276 | ~0.3 ms |
 | `Painting/` | P6 Overlay Paint | `P6PT` | 202 | ~0.8 ms at Quarter (was 2.5 at Half); Full ~3.5 |
 | `LumaLines/` | P6 Overlay Lines | `P6LL` | 256 | ~1.0 ms (was 2.8); 480 lines ~2.4 |
 | `LumaPoints/` | P6 Overlay Point | `P6LP` | 282 | ~0.5 ms; Density 480 ~0.9 |
 | `Datamosh/` | P6 Overlay Mosh | `P6DM` | 162 | ~1.3 ms, about a third less on still or black content; ~50 MB VRAM |
 | `PixelSort/` | P6 Overlay Sort | `P6PS` | 305 | 1.1–1.5 ms (exact sort), about 40 % less on mostly black content; free angles were ~2.5–3, now about 25 % less |
-| `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 257 | ~0.3 ms GPU + ~0.2 ms CPU (async readback) |
+| `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 295 | ~0.3 ms GPU + ~0.2 ms CPU (async readback) |
 
 Display names were "P6 …", then "Planet 6 …", and became "P6 Overlay …" on
 2026-12-02 at the user's request. The prefix leaves 5 of FFGL's 16 characters,

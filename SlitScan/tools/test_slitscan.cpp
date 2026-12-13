@@ -1018,10 +1018,15 @@ static void TestAllocationFailure()
 	CHECK( f.plugin.HistoryCapacity() == 0 );
 	CHECK( f.pixels == NumberFrame( n - 1 ) );
 
-	// Alokacija spet deluje: sprememba Quality po odlogu poskusi znova.
+	// Alokacija spet deluje: sprememba Quality po odlogu poskusi znova, a sele
+	// 2 s po drugem neuspehu (razmik med neuspelimi poskusi se podvaja).
 	f.plugin.failChunkAllocationsForTests = false;
 	f.Set( P_QUALITY, 50.0f );
 	for( int i = 0; i < 20; ++i, ++n )
+		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, false );
+	CHECK( f.plugin.AllocationFailedForTests() );// umirjeno, a razmik 2 s se ni minil
+	CHECK( f.plugin.HistoryCapacity() == 0 );
+	for( int i = 0; i < 100; ++i, ++n )
 		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, false );
 	CHECK( !f.plugin.AllocationFailedForTests() );
 	CHECK( f.plugin.HistoryCapacity() == 13 );
@@ -1049,6 +1054,104 @@ static void TestAllocationFailure()
 	CHECK( LogLinesContaining( "INACTIVE" ) == inactive + 1 );
 	CHECK( f.pixels == NumberFrame( n - 1 ) );
 
+	FFGLLog::SetLogCallback( nullptr );
+	CHECK( f.allOk );
+	CHECK( !f.glError );
+	f.Release();
+}
+
+// ---- Odlog ponovnih poskusov po neuspeli alokaciji ----
+// VRAM poln, Quality na stopnicastem LFO (nova umirjena vrednost vsake 0.5 s):
+// brez odloga bi vsaka vrednost poskusila glTexImage3D in zapisala dve
+// vrstici. Z odlogom so razmiki med poskusi vsaj 1, 2, 4 ... 60 s; nova
+// velikost vhoda in uspeh odlog izbriseta.
+static void TestAllocationBackoff()
+{
+	Harness f( kW, kH, kHW, kHH );
+	if( !f.Init() )
+	{
+		std::printf( "FAIL could not init the plugin\n" );
+		++failures;
+		return;
+	}
+	capturedLog.clear();
+	FFGLLog::SetLogCallback( CaptureLog );
+	f.plugin.failChunkAllocationsForTests = true;
+	f.Set( P_UNIT, 0.0f );
+	f.Set( P_DELAY, 12.0f );
+
+	const double dt = 1.0 / 30.0;
+	int          n  = 0;
+	std::vector< double > attempts;// cas vsakega poskusa (nova vrstica INACTIVE)
+	int                   seen         = 0;
+	bool                  onePerFrame  = true;// najvec en poskus na slicico
+	// Ena slicica; zapise cas, ce je ta slicica poskusila alokacijo.
+	auto step = [ & ]( double quality, int w = -1, int hh = -1 ) {
+		f.Set( P_QUALITY, static_cast< float >( quality ) );
+		f.Frame( NumberFrame( n++ ), dt, w, hh, false );
+		const int now = LogLinesContaining( "INACTIVE" );
+		if( now > seen )
+			attempts.push_back( f.now );
+		onePerFrame = onePerFrame && now <= seen + 1;
+		seen        = now;
+	};
+	// Stopnicast LFO: 40 % in 70 % (64x36 in 112x63) izmenoma, vsak 0.5 s.
+	auto lfo = [ & ]( double seconds, int w = -1, int hh = -1 ) {
+		const double end = f.now + seconds;
+		while( f.now < end )
+			step( std::fmod( f.now, 1.0 ) < 0.5 ? 40.0 : 70.0, w, hh );
+	};
+
+	step( 40.0 );
+	CHECK( attempts.size() == 1 );// prvi poskus takoj, neuspel
+	lfo( 130.0 );
+	// Razmiki: vsaj 1, 2, 4, 8, 16, 32, 60 s in ne dosti vec (vrednost mora
+	// biti umirjena 0.25 s in drugacna od zadnje poskusene: do ~0.8 s zamika).
+	const int count = static_cast< int >( attempts.size() );
+	CHECK( count >= 7 && count <= 8 );// brez odloga bi jih bilo ~260
+	double expected = 1.0;
+	for( int k = 1; k < count; ++k )
+	{
+		const double gap = attempts[ static_cast< size_t >( k ) ] - attempts[ static_cast< size_t >( k - 1 ) ];
+		CHECK( gap >= expected - 1e-6 );
+		CHECK( gap <= expected + 1.0 );
+		expected = std::min( expected * 2.0, 60.0 );
+	}
+	// Vsak poskus zapise natanko dve vrstici: GL napako in INACTIVE.
+	CHECK( LogLinesContaining( "could not allocate" ) == count );
+	CHECK( LogLinesContaining( "INACTIVE" ) == count );
+	CHECK( LogLinesContaining( "retries after 60 s at the earliest" ) >= 1 );
+	CHECK( f.plugin.HistoryCapacity() == 0 );
+
+	// Nova velikost vhoda: takoj nov poskus, odlog spet od 1 s.
+	attempts.clear();
+	step( 40.0, 120, 68 );
+	CHECK( attempts.size() == 1 );
+	lfo( 2.5, 120, 68 );// tretji poskus bi bil sele 2 s za drugim
+	CHECK( attempts.size() == 2 );// po 1 s, ne po 60 s
+	if( attempts.size() == 2 )
+		CHECK( attempts[ 1 ] - attempts[ 0 ] >= 1.0 - 1e-6 && attempts[ 1 ] - attempts[ 0 ] <= 2.0 );
+
+	// Uspeh izbrise odlog: alokacija spet deluje (po razmiku 2 s), potem
+	// Quality spremeni in ReplaceStorage ne uspe: naslednji poskus spet po 1 s.
+	f.plugin.failChunkAllocationsForTests = false;
+	lfo( 3.0, 120, 68 );
+	for( int i = 0; i < 30; ++i )// ustali na eni vrednosti, kosi se dodajo
+		step( 70.0, 120, 68 );
+	CHECK( !f.plugin.AllocationFailedForTests() );
+	CHECK( f.plugin.HistoryCapacity() > 0 );
+	f.plugin.failChunkAllocationsForTests = true;
+	attempts.clear();
+	for( int i = 0; i < 15; ++i )// 0.5 s: cez odlog 0.25 s, ReplaceStorage ne uspe
+		step( 40.0, 120, 68 );
+	CHECK( attempts.size() == 1 );
+	CHECK( f.plugin.HistoryCapacity() == 0 );
+	lfo( 2.5, 120, 68 );// tretji poskus bi bil sele 2 s za drugim
+	CHECK( attempts.size() == 2 );
+	if( attempts.size() == 2 )
+		CHECK( attempts[ 1 ] - attempts[ 0 ] >= 1.0 - 1e-6 && attempts[ 1 ] - attempts[ 0 ] <= 2.0 );
+
+	CHECK( onePerFrame );
 	FFGLLog::SetLogCallback( nullptr );
 	CHECK( f.allOk );
 	CHECK( !f.glError );
@@ -1336,6 +1439,7 @@ int main( int argc, char** argv )
 	{
 		TestPlugin();
 		TestAllocationFailure();
+		TestAllocationBackoff();
 		Snapshots();
 		ThreadStress();
 	}

@@ -85,13 +85,14 @@ private:
 	// to enkrat jasno zapise.
 	void   UpdateStorage( double now, int pictureWidth, int pictureHeight, int neededFrames );
 	GLuint CreateChunk( int layers, int width, int height );// 0 on a GL error
-	void   ReplaceStorage( int width, int height, int neededFrames );
+	void   ReplaceStorage( double now, int width, int height, int neededFrames );
 	void   FreeStorage();
 	void   CaptureInput( const FFGLTextureStruct& input, int slot );
 	void   UploadTables( const std::vector< float >& ages );
 	void   DrawPassthrough( const FFGLTextureStruct& input );
 	void   LogBudgetClampIfChanged( int neededFrames, int budgetFrames, float fps );
 	void   LogAllocationFailure( int neededFrames );// enkrat na neuspelo alokacijo, z dejansko globino
+	void   NoteAllocationResult( double now, bool failed );// odlog ponovnih poskusov: raste ob neuspehu, 0 ob uspehu
 
 	ffglex::FFGLShader     shader;       // the slit-scan pass, into the host's FBO
 	ffglex::FFGLShader     captureShader;// input -> one history layer
@@ -117,6 +118,13 @@ private:
 	int                   pendingHeight      = 0;
 	int                   lastClampLogged    = -1;
 	bool                  allocationFailed   = false;
+	// Odlog po neuspeli alokaciji: brez zgodovine (0 slicic) sme nova Quality
+	// poskusiti znova sele retryGapSeconds po zadnjem neuspehu; razmik se ob
+	// vsakem neuspehu podvoji (1 s do 60 s), ob uspehu ali novi velikosti
+	// vhoda (FreeStorage) pa pade na 0. Sicer bi stopnicast LFO na Quality ob
+	// polnem VRAM vsako umirjeno vrednost poskusil in zapisal dve vrstici.
+	double                failedAllocationSeconds = -1.0;
+	double                retryGapSeconds         = 0.0;
 	std::vector< float >  ageTable;
 	std::vector< float >  uploadedAges;      // what the age texture holds
 	std::vector< float >  cycleTable;        // position -> (chunk, layer), as uploaded

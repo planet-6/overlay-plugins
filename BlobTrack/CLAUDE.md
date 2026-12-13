@@ -197,7 +197,7 @@ shaders in an offscreen CGL 4.1 context: a host FBO bound, the picture in a
 padded power-of-two texture with yellow padding, non-default host GL state
 (program, VAO, array buffer, pack alignment 8, unit 1 active, a texture on
 unit 0, depth test, blend `SRC_ALPHA, ONE`, a clear colour) that must come back
-exactly, time driven by hand. **257 checks**, 0 failures:
+exactly, time driven by hand. **295 checks**, 0 failures:
 
 - time units, BPM, smoothing composition, KeepFactor at 24/60/144 fps, reset;
 - labelling: exact boxes and centroids, both diagonals, U and comb shapes
@@ -227,7 +227,24 @@ exactly, time driven by hand. **257 checks**, 0 failures:
   null `glFenceSync` (counted in `fenceFailures`, not in `issued`), each
   logged once; the counter log is one "health" line ~10 s after start, then
   silence while healthy (22 s checked), a "periodic" line once a problem
-  counter changes (an injected map failure), and a `DeInitGL` line;
+  counter changes (an injected map failure), and a `DeInitGL` line; after
+  `DeInitGL` + `InitGL` on the same instance the health line comes again, and
+  the pending readback `DeInitGL` drops is counted in `resetDiscards` (not
+  `discarded`) and logs nothing;
+- the log is not spammed by a GPU that runs behind: the spy's
+  `notReadyEveryN` makes every Nth frame's fence polls say "not yet". Mix
+  strobing 4 frames on / 4 off for 40 s on a healthy GPU (~300 reset
+  discards) stays silent, and so does the same strobe with the spy's
+  `fenceLatencyFrames` = 2 (a GPU steadily two frames behind: the first frame
+  after each reset finds its one readback not ready, counted in
+  `notReadyAfterReset`; readbacks still arrive with latency 2, and with Mix
+  held up that GPU gives no not-ready at all); every 20th frame late (5 %, 30 s) stays silent;
+  every 2nd (50 %, the older readback superseded in `discarded` every other
+  frame) logs one "periodic" line, the next 60 s later, the next 600 s after
+  that (checked at 50, 85, 655 and 685 s); after 10 min healthy an injected
+  map failure logs in the next window, and a second one 70 s later logs too
+  (the gap really went back to 10 s, then 60 s; with the reset removed it
+  stays at 600 s and that check fails);
 - BPM: with Unit = Beats and no `SetBeatInfo` the plugin warns once after 120
   frames that it runs on the 120 BPM fallback; the first `SetBeatInfo` is
   logged once with the value used. The test captures the host log through
@@ -349,11 +366,24 @@ this.
 2. Watch Arena's frame time with the effect on and off (and the Arena log for
    "BlobTrack: first render" and the mask size); it should not move. About
    10 s after start the log has one line "BlobTrack: readback (health) --
-   issued, consumed, not-ready, skipped, discarded, map-failures,
-   fence-failures, last latency"; after that a "(periodic)" line comes at most
-   every ~10 s and only when one of the problem counters (not-ready, skipped,
-   discarded, map/fence failures) changed, so a healthy instance stays quiet
-   all show; a "(DeInitGL)" line closes it. In a show
+   issued, consumed, not-ready, skipped, discarded, reset-discards,
+   not-ready-after-reset, map-failures, fence-failures, last latency"; after
+   that the counters are checked every ~10 s and a "(periodic)" line comes
+   only for a real problem in that window: `skipped`, `map-failures` or
+   `fence-failures` changed, or `not-ready` or `discarded` (readbacks
+   superseded by a newer one) above ~10 % of the readbacks issued in it and
+   above 3. `reset-discards` (pending readbacks dropped when Mix comes back
+   from 0, after a gap, a size change or at `DeInitGL`) never count, nor does
+   `not-ready-after-reset` (a frame with no readback ready within 3 frames of
+   such a reset, while the ring refills: normal on a GPU running two frames
+   behind), so a strobed Mix stays quiet. A frame or two of latency now and
+   then is the normal state (the latency note under "Pipeline") and is not
+   logged. A problem that keeps going is logged again after 60 s, then every
+   10 min; the gap goes back to 10 s once the readback has been healthy for
+   as long as the current gap. So a healthy instance stays quiet all show,
+   and even a GPU-bound show logs
+   a handful of lines an hour at most; a "(DeInitGL)" line closes it (a
+   re-initialised instance starts over with a new health line). In a show
    `consumed` should track `issued`, with `skipped`, `map-failures` and
    `fence-failures` at 0; a "WARNING glMapBufferRange failed" or "glFenceSync
    returned null" line is logged once, the first time it happens. A

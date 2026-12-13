@@ -58,9 +58,11 @@ public:
 		int issued      = 0;// readbacks started
 		int consumed    = 0;// masks labelled
 		int skipped     = 0;// frames with every ring slot still in flight
-		int discarded   = 0;// superseded by a newer result, or reset
+		int discarded   = 0;// prehiten z novejšim rezultatom (pravo zaostajanje)
+		int resetDiscards = 0;// zavrženi ob resetu (Mix spet nad 0, vrzel, nova velikost, DeInitGL): ni zaostajanje GPU
 		int lastLatency = -1;// frames between a readback and its use
 		int notReady    = 0;// sličice, ko nobena čakajoča ograja še ni bila signalizirana (ostane star rezultat)
+		int notReadyAfterReset = 0;// isto, a v prvih kRingSize sličicah po resetu: obroč se šele polni, ni zaostajanje
 		int mapFailures = 0;// glMapBufferRange vrnil nullptr: rezultat zavržen
 		int fenceFailures = 0;// glFenceSync vrnil nullptr: readback ni bil izdan
 	};
@@ -80,6 +82,8 @@ private:
 	void   ConsumeReadbacks();
 	void   IssueReadback();
 	void   LogReadbackStats( const char* when );
+	void   CheckReadbackStats( double now );// enkrat na okno ~10 s, ne na sličico
+	void   ResetStatsLog();
 	void   LogBpmOnce( bool beatsInUse );
 
 	ffglex::FFGLShader     valueShader;  // input -> value grid (+ motion background)
@@ -128,13 +132,24 @@ private:
 	};
 	Slot          ring[ kRingSize ];
 	std::uint64_t frameCounter = 0;
+	std::uint64_t resetFrame   = 0;// frameCounter ob zadnjem DiscardReadbacks (reset)
 	ReadbackStats stats;
-	// Log števcev: enkrat ~10 s po začetku ("health"), potem vsakih ~10 s le,
-	// če se je vsota problematičnih števcev (not-ready, skipped, discarded,
-	// map/fence failures) spremenila. Zdrav efekt tako ne piše v log vso predstavo.
-	double        statsLoggedSeconds  = -1.0;
-	long long     statsLoggedProblems = 0;
-	bool          loggedStatsHealth   = false;
+	// Log števcev: enkrat ~10 s po začetku ("health"), potem se vsakih ~10 s
+	// (okno) preveri, ali je bilo v oknu kaj narobe: prava napaka (skipped ali
+	// map/fence failures se je spremenil) ali GPU, ki res zaostaja (not-ready
+	// ali discarded, torej prehiteni, nad ~10 % izdanih v oknu; zavrženi ob
+	// resetu, resetDiscards, in not-ready v prvih sličicah po resetu,
+	// notReadyAfterReset, ne štejejo). Posamezna zamuda za eno sličico
+	// je normalna (CLAUDE.md dovoli 2 sličici) in ne šteje. Ponovljene vrstice
+	// se redčijo (10 s, 60 s, 10 min); nazaj na 10 s šele, ko je bilo toliko
+	// časa mirno, kot je trenutni razmik. Zdrav efekt tako ne piše v log vso
+	// predstavo. DeInitGL vse ponastavi (ResetStatsLog).
+	double        statsLoggedSeconds   = -1.0;  // začetek trenutnega okna, -1 = še ni sličice
+	ReadbackStats statsWindowStart;             // števci ob začetku okna (razlika = to okno)
+	double        statsReportedSeconds = -1.0e9;// zadnja vrstica "periodic"
+	double        statsProblemSeconds  = -1.0e9;// konec zadnjega okna s težavo
+	int           statsBackoff         = 0;     // indeks v kStatsReportGaps
+	bool          loggedStatsHealth    = false;
 
 	// Render-thread state. Setters never touch any of it: they only store the
 	// scalars below, so no mutex is needed (see CLAUDE.md, "Threads").

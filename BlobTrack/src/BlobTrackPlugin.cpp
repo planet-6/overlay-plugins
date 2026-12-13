@@ -68,9 +68,22 @@ constexpr float kDim = 0.3f;
 // Every instance is 32 bytes; 16 k covers 64 blobs with All lines (2 016
 // segments), Crosshair and three-line labels with room to spare.
 constexpr size_t kMaxInstances = 16384;
-// Števci readbacka gredo v log največ tako pogosto (sekunde), in le če so se
-// spremenili: dovolj, da se tiha degradacija vidi, nič na sličico.
+// Števci readbacka se preverijo enkrat na tako dolgo okno (sekunde): dovolj,
+// da se tiha degradacija vidi, nič na sličico.
 constexpr double kStatsLogSeconds = 10.0;
+// Not-ready in discarded (prehiteni) sta normalno stanje "GPU eno sličico
+// zadaj"; težava sta šele, ko je katerega v oknu več kot 1/kLateShareDivisor
+// izdanih (10 %) in več kot kRingSize (okno z zelo malo izdanimi, npr. skoraj
+// ves čas Mix 0, ne sproži vrstice zaradi enega samega). Zavrženi ob resetu
+// (resetDiscards) in not-ready v prvih kRingSize sličicah po resetu
+// (notReadyAfterReset) sploh ne štejejo: Mix, ki utripa med 0 in več, jih da
+// po enega ali dva na utrip.
+constexpr int kLateShareDivisor = 10;
+// Najmanjši razmik med zaporednimi vrsticami "periodic" (sekunde): vsaka
+// izpisana vrstica premakne na naslednjega, mir tako dolg kot trenutni razmik
+// vrne na prvega.
+constexpr double kStatsReportGaps[] = { 10.0, 60.0, 600.0 };
+constexpr int    kStatsReportGapCount = static_cast< int >( sizeof( kStatsReportGaps ) / sizeof( kStatsReportGaps[ 0 ] ) );
 // Toliko sličic z Unit = Beats brez SetBeatInfo, preden enkrat zapišemo, da
 // teče na privzetih 120 BPM (kdaj Arena pošlje beat info, še ni izmerjeno).
 constexpr int kBpmMissingFrames = 120;
@@ -428,9 +441,70 @@ void BlobTrackPlugin::LogReadbackStats( const char* when )
 {
 	char buf[ 320 ];
 	std::snprintf( buf, sizeof( buf ),
-	               "BlobTrack: readback (%s) -- issued %d consumed %d not-ready %d skipped %d discarded %d map-failures %d fence-failures %d, last latency %d frame(s)",
-	               when, stats.issued, stats.consumed, stats.notReady, stats.skipped, stats.discarded, stats.mapFailures, stats.fenceFailures, stats.lastLatency );
+	               "BlobTrack: readback (%s) -- issued %d consumed %d not-ready %d skipped %d discarded %d reset-discards %d not-ready-after-reset %d "
+	               "map-failures %d fence-failures %d, last latency %d frame(s)",
+	               when, stats.issued, stats.consumed, stats.notReady, stats.skipped, stats.discarded, stats.resetDiscards, stats.notReadyAfterReset,
+	               stats.mapFailures, stats.fenceFailures, stats.lastLatency );
 	FFGLLog::LogToHost( buf );
+}
+
+// Enkrat na okno kStatsLogSeconds (klicano iz ProcessOpenGL, ne na sličico):
+// primerja števce s tistimi ob začetku okna. Prava napaka je vsaka sprememba
+// skipped / map / fence failures; zaostajanje GPU šteje le, če not-ready ali
+// discarded (prehiteni, brez zavrženih ob resetu) preseže ~10 % izdanih v
+// oknu (posamezna zamuda ne). Ponovljene vrstice se redčijo po
+// kStatsReportGaps.
+void BlobTrackPlugin::CheckReadbackStats( double now )
+{
+	const ReadbackStats& before    = statsWindowStart;
+	const int            issued    = stats.issued - before.issued;
+	const int            notReady  = stats.notReady - before.notReady;
+	const int            discarded = stats.discarded - before.discarded;
+	const bool           failed    = stats.skipped != before.skipped || stats.mapFailures != before.mapFailures ||
+	                                 stats.fenceFailures != before.fenceFailures;
+	const bool           late      = std::max( notReady, discarded ) > std::max( issued / kLateShareDivisor, kRingSize );
+	const bool           problem   = failed || late;
+	statsLoggedSeconds             = now;
+	statsWindowStart               = stats;
+	if( problem )
+		statsProblemSeconds = now;
+
+	const double gap = kStatsReportGaps[ statsBackoff ];
+	if( !loggedStatsHealth )
+	{
+		// Zdravstvena vrstica pride vedno; če že kaže težavo, šteje kot prva
+		// prijava, da naslednja čaka na daljši razmik.
+		loggedStatsHealth = true;
+		LogReadbackStats( "health" );
+		if( problem )
+		{
+			statsReportedSeconds = now;
+			statsBackoff         = std::min( statsBackoff + 1, kStatsReportGapCount - 1 );
+		}
+	}
+	else if( problem )
+	{
+		if( now - statsReportedSeconds >= gap )
+		{
+			statsReportedSeconds = now;
+			statsBackoff         = std::min( statsBackoff + 1, kStatsReportGapCount - 1 );
+			LogReadbackStats( "periodic" );
+		}
+	}
+	else if( now - statsProblemSeconds >= gap )
+		statsBackoff = 0;// toliko časa mirno, kot je bil razmik: spet od začetka
+}
+
+// Nova instanca GL (DeInitGL, potem InitGL) spet začne z zdravstveno vrstico
+// in novim oknom (statsWindowStart nastavi prva sličica, ker je
+// statsLoggedSeconds < 0). Števci sami ostanejo (vrstica DeInitGL kaže skupne).
+void BlobTrackPlugin::ResetStatsLog()
+{
+	statsLoggedSeconds   = -1.0;
+	statsReportedSeconds = -1.0e9;
+	statsProblemSeconds  = -1.0e9;
+	statsBackoff         = 0;
+	loggedStatsHealth    = false;
 }
 
 void BlobTrackPlugin::SetClockForTests( std::function< double() > clock )
@@ -657,12 +731,13 @@ void BlobTrackPlugin::ReleaseBuffers()
 
 void BlobTrackPlugin::DiscardReadbacks()
 {
+	resetFrame = frameCounter;// obroč se od tu polni na novo (glej ConsumeReadbacks)
 	for( Slot& slot : ring )
 	{
 		if( slot.fence != nullptr )
 			glDeleteSync( slot.fence );
 		if( slot.pending )
-			++stats.discarded;
+			++stats.resetDiscards;// reset, ne zaostajanje: ne šteje v CheckReadbackStats
 		slot.fence   = nullptr;
 		slot.pending = false;
 	}
@@ -704,9 +779,16 @@ void BlobTrackPlugin::ConsumeReadbacks()
 	if( newest < 0 )
 	{
 		// Nič še ni gotovo: ta sličica obdrži prejšnji rezultat. Šteto, da se
-		// vidi, če GPU stalno zaostaja.
+		// vidi, če GPU stalno zaostaja. V prvih kRingSize sličicah po resetu
+		// je to normalno (GPU, ki je stalno 2 sličici zadaj, ima takrat šele en
+		// čakajoči readback, ki še ni gotov), zato posebej in ne kot zaostajanje.
 		if( count > 0 )
-			++stats.notReady;
+		{
+			if( frameCounter - resetFrame <= static_cast< std::uint64_t >( kRingSize ) )
+				++stats.notReadyAfterReset;
+			else
+				++stats.notReady;
+		}
 		return;
 	}
 
@@ -829,28 +911,18 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const double         elapsed      = blobmath::ElapsedUnits( unit, frameSeconds, bpm );
 	LogBpmOnce( unit == blobmath::Unit::Beats );
 
-	// Števci readbacka: enkrat ~kStatsLogSeconds po začetku kot zdravstvena
-	// vrstica, potem vsakih ~kStatsLogSeconds le, če so se problematični števci
-	// spremenili (issued in consumed rasteta vsako sličico in ne štejeta).
+	// Števci readbacka: na sličico le dve primerjavi; enkrat na okno
+	// ~kStatsLogSeconds jih CheckReadbackStats oceni (zdravstvena vrstica,
+	// potem le težave, redčene). Ura nazaj (le v testih) začne novo okno.
 	if( statsLoggedSeconds < 0.0 || now < statsLoggedSeconds )
-		statsLoggedSeconds = now;
-	else if( now - statsLoggedSeconds >= kStatsLogSeconds )
 	{
-		statsLoggedSeconds = now;
-		const long long problems = static_cast< long long >( stats.notReady ) + stats.skipped + stats.discarded +
-		                           stats.mapFailures + stats.fenceFailures;
-		if( !loggedStatsHealth )
-		{
-			loggedStatsHealth   = true;
-			statsLoggedProblems = problems;
-			LogReadbackStats( "health" );
-		}
-		else if( problems != statsLoggedProblems )
-		{
-			statsLoggedProblems = problems;
-			LogReadbackStats( "periodic" );
-		}
+		statsLoggedSeconds   = now;
+		statsWindowStart     = stats;
+		statsReportedSeconds = std::min( statsReportedSeconds, now );
+		statsProblemSeconds  = std::min( statsProblemSeconds, now );
 	}
+	else if( now - statsLoggedSeconds >= kStatsLogSeconds )
+		CheckReadbackStats( now );
 
 	// ---- Mix 0: the output is the input, so do none of the work ----
 	// The tracker is marked stale, so when Mix comes back up the boxes start
@@ -998,6 +1070,7 @@ FFResult BlobTrackPlugin::DeInitGL()
 	ReleaseBuffers();
 	if( stats.issued > 0 || stats.skipped > 0 || stats.fenceFailures > 0 )
 		LogReadbackStats( "DeInitGL" );
+	ResetStatsLog();
 	for( Slot& slot : ring )
 	{
 		if( slot.pbo != 0 )

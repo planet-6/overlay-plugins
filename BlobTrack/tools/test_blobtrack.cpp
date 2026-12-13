@@ -44,6 +44,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -66,11 +67,31 @@ void SpyReadPixels( GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenu
 		++GlSpy().readPixelsDefaultFb;
 	glReadPixels( x, y, w, h, format, type, data );
 }
+// Kdaj je bila katera ograja ustvarjena (sličica harnessa), za
+// fenceLatencyFrames. Kazalec se lahko ponovi, zato novejši vnos zamenja
+// starejšega; seznam ostane kratek.
+static std::vector< std::pair< GLsync, long > >& FenceFrames()
+{
+	static std::vector< std::pair< GLsync, long > > list;
+	return list;
+}
 GLenum SpyClientWaitSync( GLsync sync, GLbitfield flags, GLuint64 timeout )
 {
-	++GlSpy().clientWaits;
+	GlSpyCounters& spy = GlSpy();
+	++spy.clientWaits;
 	if( timeout != 0 )
-		++GlSpy().clientWaitsBlocking;
+		++spy.clientWaitsBlocking;
+	if( ( flags & GL_SYNC_FLUSH_COMMANDS_BIT ) != 0 )
+	{
+		++spy.pollFrames;
+		spy.pollFrameNotReady = spy.notReadyEveryN > 0 && spy.pollFrames % spy.notReadyEveryN == 0;
+	}
+	if( spy.pollFrameNotReady && spy.notReadyEveryN > 0 )
+		return GL_TIMEOUT_EXPIRED;
+	if( spy.fenceLatencyFrames > 0 )
+		for( const auto& entry : FenceFrames() )
+			if( entry.first == sync && spy.frame - entry.second < spy.fenceLatencyFrames )
+				return GL_TIMEOUT_EXPIRED;
 	return glClientWaitSync( sync, flags, timeout );
 }
 void SpyWaitSync( GLsync sync, GLbitfield flags, GLuint64 timeout )
@@ -115,7 +136,13 @@ GLsync SpyFenceSync( GLenum condition, GLbitfield flags )
 		--GlSpy().failNextFences;
 		return nullptr;
 	}
-	return glFenceSync( condition, flags );
+	GLsync sync = glFenceSync( condition, flags );
+	auto&  list = FenceFrames();
+	list.erase( std::remove_if( list.begin(), list.end(), [ sync ]( const std::pair< GLsync, long >& e ) { return e.first == sync; } ), list.end() );
+	if( list.size() >= 32 )
+		list.erase( list.begin() );
+	list.emplace_back( sync, GlSpy().frame );
+	return sync;
 }
 
 // Kar plugin pošlje v log gostitelja: test preveri, da so enkratna opozorila
@@ -972,6 +999,7 @@ public:
 	bool Frame( const Picture& p, double dt = 1.0 / 60.0 )
 	{
 		now += dt;
+		++GlSpy().frame;
 		uploaded = Bytes( p );
 		glBindTexture( GL_TEXTURE_2D, inputTex );
 		glTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, uploaded.data() );
@@ -1587,7 +1615,7 @@ static void TestReadbackLog()
 	for( int i = 0; i < 38; ++i )// 9.5 s
 		h.Frame( two, dt );
 	CHECK( !Logged( "BlobTrack: readback (" ) );
-	for( int i = 0; i < 4; ++i )// past 10 s
+	for( int i = 0; i < 4; ++i )// čez 10 s
 		h.Frame( two, dt );
 	CHECK( Logged( "readback (health)" ) );
 
@@ -1602,9 +1630,167 @@ static void TestReadbackLog()
 	CHECK( Logged( "readback (periodic)" ) );
 	CHECK( h.plugin.ReadbackStatsForTests().mapFailures == 1 );
 
+	// DeInitGL + InitGL na isti instanci: stanje loga se ponastavi, zato pride
+	// spet zdravstvena vrstica. Čakajoči readback, ki ga DeInitGL zavrže, je
+	// reset (resetDiscards), ne prehiten, in ne sproži vrstice "periodic".
+	const int discardedBefore = h.plugin.ReadbackStatsForTests().discarded;
+	const int resetBefore     = h.plugin.ReadbackStatsForTests().resetDiscards;
+	h.plugin.DeInitGL();
+	CHECK( Logged( "readback (DeInitGL)" ) );
+	CHECK( h.plugin.ReadbackStatsForTests().resetDiscards == resetBefore + 1 );
+	CHECK( h.plugin.ReadbackStatsForTests().discarded == discardedBefore );
+	Logs().clear();
+	FFGLViewportStruct vp = { 0, 0, static_cast< FFUInt32 >( h.W ), static_cast< FFUInt32 >( h.H ) };
+	CHECK( h.plugin.InitGL( &vp ) == FF_SUCCESS );
+	for( int i = 0; i < 38; ++i )// 9.5 s
+		h.Frame( two, dt );
+	CHECK( !Logged( "BlobTrack: readback (" ) );
+	for( int i = 0; i < 4; ++i )// čez 10 s
+		h.Frame( two, dt );
+	CHECK( Logged( "readback (health)" ) );
+	for( int i = 0; i < 88; ++i )// 22 s
+		h.Frame( two, dt );
+	CHECK( !Logged( "readback (periodic)" ) );
+
 	Logs().clear();
 	h.Release();
 	CHECK( Logged( "readback (DeInitGL)" ) );
+}
+
+static int LoggedCount( const char* text )
+{
+	int n = 0;
+	for( const std::string& line : Logs() )
+		if( line.find( text ) != std::string::npos )
+			++n;
+	return n;
+}
+
+// GPU, ki je občasno sličico zadaj, je normalen (not-ready / discarded) in ne
+// sme pisati v log; GPU, ki stalno zaostaja, se zapiše enkrat in potem redčeno
+// (10 s, 60 s, 10 min); po dolgem miru prava napaka spet pride takoj.
+static void TestReadbackLogBackoff()
+{
+	Harness h( 320, 180 );
+	if( !h.Init() )
+	{
+		std::printf( "FAIL could not init the plugin (readback log backoff)\n" );
+		++failures;
+		return;
+	}
+	Logs().clear();
+	Picture two( h.W, h.H );
+	two.Rect( 40, 40, 40, 40, kWhite );
+	two.Rect( 200, 90, 50, 40, kWhite );
+	const BlobTrackPlugin::ReadbackStats& st = h.plugin.ReadbackStatsForTests();
+	for( int i = 0; i < 42; ++i )// 10.5 s
+		h.Frame( two, 0.25 );
+	CHECK( Logged( "readback (health)" ) );
+
+	// Mix utripa (4 sličice 100 %, 4 sličice 0 %, 40 s pri 60 fps) na zdravem
+	// GPU: vsak povratek iz Mix 0 zavrže čakajoči readback (reset), kar ni
+	// zaostajanje. Tiho.
+	Logs().clear();
+	{
+		const int resetBefore = st.resetDiscards, discardedBefore = st.discarded, notReadyStart = st.notReady;
+		for( int i = 0; i < 2400; ++i )
+		{
+			h.Set( P_MIX, ( i / 4 ) % 2 == 0 ? 100.0f : 0.0f );
+			h.Frame( two, 1.0 / 60.0 );
+		}
+		h.Set( P_MIX, 100.0f );
+		CHECK( st.resetDiscards - resetBefore >= 250 );// približno en na utrip
+		CHECK( st.discarded == discardedBefore && st.notReady == notReadyStart );
+		CHECK( !Logged( "BlobTrack: readback (" ) );
+	}
+
+	// Isto na GPU, ki je stalno 2 sličici zadaj (kot GPU-bound Arena): po
+	// vsakem resetu je v prvi sličici le en čakajoči readback, star 1 sličico,
+	// in še ni gotov. To je polnjenje obroča (notReadyAfterReset), ne
+	// zaostajanje. Tiho. Brez resetov ta GPU ne da nobenega not-ready.
+	{
+		GlSpy().fenceLatencyFrames = 2;
+		const int notReadyStart = st.notReady, afterResetStart = st.notReadyAfterReset, consumedStart = st.consumed;
+		for( int i = 0; i < 2400; ++i )
+		{
+			h.Set( P_MIX, ( i / 4 ) % 2 == 0 ? 100.0f : 0.0f );
+			h.Frame( two, 1.0 / 60.0 );
+		}
+		h.Set( P_MIX, 100.0f );
+		CHECK( st.notReadyAfterReset - afterResetStart >= 250 );// en na utrip
+		CHECK( st.notReady == notReadyStart );
+		CHECK( st.consumed - consumedStart >= 500 );// dva na utrip: readbacki še prihajajo, 2 sličici pozno
+		CHECK( st.lastLatency == 2 );
+		CHECK( !Logged( "BlobTrack: readback (" ) );
+		for( int i = 0; i < 4; ++i )// utripanje se je končalo pri Mix 0: ta povratek je še en reset
+			h.Frame( two, 1.0 / 60.0 );
+		const int steadyStart = st.notReady + st.notReadyAfterReset;
+		for( int i = 0; i < 120; ++i )// 2 s, Mix ostane gor: noben not-ready
+			h.Frame( two, 1.0 / 60.0 );
+		CHECK( st.notReady + st.notReadyAfterReset == steadyStart );
+		CHECK( st.lastLatency == 2 );
+		GlSpy().fenceLatencyFrames = 0;
+	}
+
+	// Občasno: vsaka 20. sličica ni gotova (5 %, 5 na 10-s okno, več kot
+	// kRingSize, a pod 10 %). Tiho.
+	Logs().clear();
+	const int notReadyBefore = st.notReady, skippedBefore = st.skipped, mapBefore = st.mapFailures;
+	GlSpy().notReadyEveryN = 20;
+	for( int i = 0; i < 300; ++i )// 30 s pri 10 fps
+		h.Frame( two, 0.1 );
+	CHECK( st.notReady - notReadyBefore >= 14 );// kavelj je res zakasnil sličice
+	CHECK( st.skipped == skippedBefore && st.mapFailures == mapBefore );
+	CHECK( !Logged( "BlobTrack: readback (" ) );
+
+	// Stalno: vsaka druga sličica (50 %). Ena vrstica, potem 60 s nič, potem
+	// druga, potem 10 min nič. Prvo okno je lahko mešano (del še občasen), zato
+	// je prva vrstica v 20 s, druga 60 s za njo, tretja 600 s za drugo.
+	GlSpy().notReadyEveryN = 2;
+	const int discardedSustained = st.discarded, resetSustained = st.resetDiscards;
+	double t = 0.0;
+	auto   run = [ & ]( double until ) {
+		for( ; t < until; t += 0.25 )
+			h.Frame( two, 0.25 );
+	};
+	run( 50.0 );
+	CHECK( LoggedCount( "readback (periodic)" ) == 1 );
+	run( 85.0 );
+	CHECK( LoggedCount( "readback (periodic)" ) == 2 );
+	run( 655.0 );
+	CHECK( LoggedCount( "readback (periodic)" ) == 2 );
+	run( 685.0 );
+	CHECK( LoggedCount( "readback (periodic)" ) == 3 );
+	CHECK( st.skipped == skippedBefore && st.mapFailures == mapBefore );// zamuda, ne napaka
+	// Prehiteni readbacki (pravo zaostajanje) so v discarded, ne v resetDiscards:
+	// vsaka druga sličica ima dva čakajoča in starejšega prehiti novejši.
+	CHECK( st.discarded - discardedSustained >= 1000 );
+	CHECK( st.resetDiscards == resetSustained );
+	CHECK( !Logged( "readback (health)" ) );
+
+	// Spet zdravo: 10 min miru vrne razmik na 10 s, zato prava napaka (map)
+	// pride v naslednjem oknu. Zadnje okno s težavo se konča najkasneje pri
+	// 695 s (mešano okno), 600 s miru za njim je torej najkasneje 1295 s.
+	GlSpy().notReadyEveryN    = 0;
+	GlSpy().pollFrameNotReady = false;
+	run( 1315.0 );
+	CHECK( LoggedCount( "readback (periodic)" ) == 3 );
+	GlSpy().failNextMaps = 1;
+	run( 1326.0 );
+	CHECK( LoggedCount( "readback (periodic)" ) == 4 );
+	CHECK( st.mapFailures == mapBefore + 1 );
+	// Ponastavitev je res bila: druga napaka 60 s za to vrstico pride (razmik
+	// je spet 60 s); brez ponastavitve bi bil razmik še 600 s in bi bila tiha.
+	run( 1386.0 );
+	CHECK( LoggedCount( "readback (periodic)" ) == 4 );
+	GlSpy().failNextMaps = 1;
+	run( 1397.0 );
+	CHECK( LoggedCount( "readback (periodic)" ) == 5 );
+	CHECK( st.mapFailures == mapBefore + 2 );
+	CHECK( GlSpy().failNextMaps == 0 );
+	CHECK( h.hostStateKept );
+	CHECK( !h.glError );
+	h.Release();
 }
 
 // BPM ne sme tiho ostati na privzetih 120: plugin enkrat zapiše, če Beats teče
@@ -1718,6 +1904,7 @@ int main()
 	TestOverlay();
 	TestPlugin();
 	TestReadbackLog();
+	TestReadbackLogBackoff();
 	TestBpmLog();
 	Snapshots();
 	std::printf( "BlobTrack tests: %d checks, %d failure(s)\n", checks, failures );

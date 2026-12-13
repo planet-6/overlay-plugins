@@ -52,6 +52,12 @@ constexpr int kMapCount = 5;
 // so it waits until the value has stood still this long: dragging the slider
 // must not reallocate hundreds of MB on every frame (Delayer's rule).
 constexpr double kResizeSettleSeconds = 0.25;
+// Po neuspeli alokaciji (VRAM poln) caka naslednji poskus brez zgodovine vsaj
+// toliko, razmik se ob vsakem neuspehu podvoji do kRetryGapMaxSeconds: tudi
+// LFO, ki Quality vsake pol sekunde postavi na novo vrednost, potem poskusi
+// (in zapise) najvec enkrat na minuto.
+constexpr double kRetryGapMinSeconds = 1.0;
+constexpr double kRetryGapMaxSeconds = 60.0;
 
 // Texture units: 0 input, 1 age table, 2 slot table, 3.. the history chunks.
 constexpr int kAgeTableUnit  = 1;
@@ -395,13 +401,28 @@ void SlitScanPlugin::LogAllocationFailure( int neededFrames )
 	if( held == 0 )
 		std::snprintf( buf, sizeof( buf ),
 		               "SlitScan: history allocation FAILED and no history is held (0 frames) -- the effect is INACTIVE, the output is the input unchanged. "
-		               "Lower Quality or free VRAM; a Quality or input size change retries." );
+		               "Lower Quality or free VRAM; a Quality change retries after %.0f s at the earliest (doubling to %.0f s while it keeps failing), "
+		               "an input size change at once.",
+		               retryGapSeconds, kRetryGapMaxSeconds );
 	else
 		std::snprintf( buf, sizeof( buf ),
 		               "SlitScan: history allocation failed -- the history stays at %d frame(s) (%.0f MB) of the %d needed (~%.2f s at %.0f fps); "
 		               "the ramp is compressed onto those. A Quality or input size change retries.",
 		               held, MegaBytes( HistoryBytes() ), neededFrames, held / static_cast< double >( std::max( fps.Fps(), 1.0f ) ), fps.Fps() );
 	FFGLLog::LogToHost( buf );
+}
+
+// Po vsakem poskusu alokacije: neuspeh zapomni cas in podvoji razmik do
+// naslednjega poskusa brez zgodovine (1, 2, 4 ... 60 s), uspeh ga izbrise.
+void SlitScanPlugin::NoteAllocationResult( double now, bool failed )
+{
+	if( !failed )
+	{
+		retryGapSeconds = 0.0;
+		return;
+	}
+	failedAllocationSeconds = now;
+	retryGapSeconds         = retryGapSeconds <= 0.0 ? kRetryGapMinSeconds : std::min( retryGapSeconds * 2.0, kRetryGapMaxSeconds );
 }
 
 std::vector< SlitScanPlugin::UniformForTests > SlitScanPlugin::UniformLocationsForTests() const
@@ -424,6 +445,9 @@ void SlitScanPlugin::FreeStorage()
 	resizePendingSince = -1.0;
 	allocationFailed   = false;
 	lastClampLogged    = -1;
+	// Nova velikost vhoda (ali DeInitGL): nov zacetek, brez odloga.
+	failedAllocationSeconds = -1.0;
+	retryGapSeconds         = 0.0;
 }
 
 void SlitScanPlugin::LogBudgetClampIfChanged( int neededFrames, int budgetFrames, float framesPerSecond )
@@ -453,7 +477,7 @@ void SlitScanPlugin::LogBudgetClampIfChanged( int neededFrames, int budgetFrames
 // free the old set -- no flush, the slit-scan carries on. Delayer's
 // ReplaceStorage; debounced in UpdateStorage so it happens once per settled
 // change, not per slider tick.
-void SlitScanPlugin::ReplaceStorage( int width, int height, int neededFrames )
+void SlitScanPlugin::ReplaceStorage( double now, int width, int height, int neededFrames )
 {
 	const int maxTotal = std::min( slit::kMaxChunks * maxArrayLayers, slit::kMaxHistoryFrames );
 	const int budget   = slit::BudgetFrames( width, height, slit::kVramBudgetBytes, maxTotal );
@@ -526,6 +550,7 @@ void SlitScanPlugin::ReplaceStorage( int width, int height, int neededFrames )
 	               oldWidth, oldHeight, width, height, static_cast< int >( copies.size() ), static_cast< int >( newSizes.size() ),
 	               allocated, MegaBytes( slit::FrameBytes( width, height ) * static_cast< std::uint64_t >( allocated ) ) );
 	FFGLLog::LogToHost( buf );
+	NoteAllocationResult( now, failed );
 	if( failed )
 		LogAllocationFailure( neededFrames );
 }
@@ -565,7 +590,7 @@ void SlitScanPlugin::UpdateStorage( double now, int width, int height, int neede
 		}
 		if( now - resizePendingSince >= kResizeSettleSeconds )
 		{
-			ReplaceStorage( w, h, neededFrames );
+			ReplaceStorage( now, w, h, neededFrames );
 			resizePendingSince = -1.0;
 		}
 		return;
@@ -586,6 +611,13 @@ void SlitScanPlugin::UpdateStorage( double now, int width, int height, int neede
 			pendingHeight      = h;
 		}
 		if( now - resizePendingSince < kResizeSettleSeconds )
+			return;
+		// In ne prej kot retryGapSeconds po zadnjem neuspehu (raste do 60 s):
+		// stopnicast ali obcasno ustavljen LFO bi sicer vsako umirjeno vrednost
+		// poskusil znova, ob polnem VRAM brez konca. Vrednost ostane "na
+		// cakanju"; ko razmik mine in miruje, se poskusi. Ura nazaj (le v
+		// testih) ne blokira.
+		if( now >= failedAllocationSeconds && now - failedAllocationSeconds < retryGapSeconds )
 			return;
 		allocationFailed = false;
 	}
@@ -608,6 +640,7 @@ void SlitScanPlugin::UpdateStorage( double now, int width, int height, int neede
 	if( layers <= 0 )
 		return;
 	const GLuint texture = CreateChunk( layers, w, h );
+	NoteAllocationResult( now, texture == 0 );
 	if( texture == 0 )
 	{
 		allocationFailed = true;

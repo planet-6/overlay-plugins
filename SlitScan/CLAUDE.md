@@ -155,7 +155,17 @@ Changed, each for a reason:
   A Quality change retries only after the value has settled for
   `kResizeSettleSeconds` (0.25 s), also at 0 frames where there is nothing to
   migrate, so a dragged or LFO-driven Quality makes at most one attempt (and
-  one log line) per settled value, not one per frame.
+  one log line) per settled value, not one per frame. At 0 frames a retry
+  also waits for a **growing gap after the last failure** (1 s, doubling to
+  60 s; `NoteAllocationResult`), cleared by a successful allocation or an
+  input size change (`FreeStorage`), so a stepped or pausing Quality LFO on a
+  GPU out of VRAM makes 7 attempts in the first two minutes and then one
+  failing `glTexImage3D` (two log lines) a minute at most, not one per step
+  forever. The INACTIVE line says how long the next
+  retry waits. With chunks held a settled Quality change is not gated (it
+  must reallocate to change the resolution), but a full failure there drops to
+  0 frames and from then on the gap applies. The check is one comparison in
+  the already-failed path; nothing on the normal per-frame path.
   This path will rarely fire on macOS: the driver commits texture memory
   lazily, so `glTexImage3D` usually succeeds and an overcommit shows up later
   as paging, not as `GL_OUT_OF_MEMORY`. **The 1 GiB per-instance budget
@@ -170,7 +180,7 @@ FBO bound with blending on, a 160×90 picture in a padded 256×128 texture, time
 driven by hand through `SetClockForTests`. **The input encodes its frame
 number** (R = 2n), so the output's R is exactly linear in the fractional age
 each pixel shows, and every scenario scores **every pixel** against
-`RawFraction` → `ShapeFraction` → Delay. **241 checks, 0 failures.**
+`RawFraction` → `ShapeFraction` → Delay. **275 checks, 0 failures.**
 
 Covered: every uniform location cached at InitGL is valid (not -1); a forced
 chunk allocation failure (`failChunkAllocationsForTests`): at 0 frames the
@@ -179,7 +189,14 @@ bit and "INACTIVE" is logged exactly once; 60 frames of a moving Quality add
 no attempt, a settled value exactly one; a Quality change then allocates
 again; a failure with 13 frames held logs "stays at 13 frame(s)"; a Quality
 change with chunks held whose reallocation fails (`ReplaceStorage`) leaves
-capacity 0, the latch set, one more "INACTIVE" and the input bit for bit; SlitMath (units, BPM, map formulas, Curve/Steps, ring, migration,
+capacity 0, the latch set, one more "INACTIVE" and the input bit for bit;
+the retry gap: a settled Quality right after the second failure waits the
+2 s out; 130 s of a stepped Quality LFO (40 / 70 %, new value every 0.5 s)
+with every allocation failing makes 7 to 8 attempts instead of ~260, spaced
+at least 1, 2, 4 ... 60 s and at most 1 s more, each with exactly one GL error
+line and one "INACTIVE"; an input size change retries at once and restarts
+the gap at 1 s; a success clears it (the next failure, in `ReplaceStorage`,
+is again followed by a 1 s gap); SlitMath (units, BPM, map formulas, Curve/Steps, ring, migration,
 chunk growth incl. one-frame-at-a-time, budget, age table with warm-up and
 compression, gap rule, fps); defaults; clamping; Delay 0 bit-exact and
 allocates nothing; Frames 12 Rows (top 0.00, bottom 12.00, no row-to-row jump

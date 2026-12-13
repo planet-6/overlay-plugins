@@ -24,6 +24,18 @@ struct GlSpyCounters
 	// dokaže, da plugin napako prešteje in zapiše, namesto da tiho izgine.
 	int failNextMaps   = 0;
 	int failNextFences = 0;
+	// Vbrizgano zaostajanje GPU (le test): vsaka N-ta sličica, ki poll-a
+	// ograje (prvi klic s GL_SYNC_FLUSH_COMMANDS_BIT začne sličico), dobi na
+	// vse svoje poll-e GL_TIMEOUT_EXPIRED, kot da GPU še ni gotov. 0 = izklop.
+	int  notReadyEveryN    = 0;
+	int  pollFrames        = 0;
+	bool pollFrameNotReady = false;
+	// Vbrizgan GPU, ki je stalno fenceLatencyFrames sličic zadaj (le test):
+	// ograja, ustvarjena v sličici f, je signalizirana šele od sličice
+	// f + fenceLatencyFrames naprej. Sličice šteje harness (++frame v
+	// Harness::Frame). 0 = izklop.
+	int  fenceLatencyFrames = 0;
+	long frame              = 0;
 };
 GlSpyCounters& GlSpy();
 
