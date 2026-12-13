@@ -76,6 +76,25 @@ static double Luminance( const float rgb[ 3 ] )
 	return 0.2126 * lin( rgb[ 0 ] ) + 0.7152 * lin( rgb[ 1 ] ) + 0.0722 * lin( rgb[ 2 ] );
 }
 
+// Kar plugin pošlje v log gostitelja: test preveri, da so enkratna opozorila
+// (npr. BPM) res zapisana.
+static std::vector< std::string >& Logs()
+{
+	static std::vector< std::string > lines;
+	return lines;
+}
+static void CaptureLog( char* line )
+{
+	Logs().push_back( line );
+}
+static bool Logged( const char* needle )
+{
+	for( const std::string& line : Logs() )
+		if( line.find( needle ) != std::string::npos )
+			return true;
+	return false;
+}
+
 // ---------------------------------------------------------------------------
 // 1. HeatMath
 // ---------------------------------------------------------------------------
@@ -772,6 +791,31 @@ static void TestPlugin()
 }
 
 // Every palette as a horizontal ramp, stacked top to bottom in option order.
+// BPM ne sme tiho ostati na privzetih 120: plugin enkrat zapiše, če Beats teče
+// brez SetBeatInfo, in enkrat, ko prava vrednost pride.
+static void TestBpmLog()
+{
+	Harness h( 160, 90, 256, 128 );
+	if( !h.Init() )
+	{
+		std::printf( "FAIL could not init the plugin (BPM log)\n" );
+		++failures;
+		return;
+	}
+	Logs().clear();
+	const Picture still( 160, 90 );
+	h.Frame( still, 1.0 / 60.0, true, false );
+	CHECK( !Logged( "has sent no BPM" ) );// Seconds: no reason to complain
+	h.Set( P_UNIT, 2.0f );
+	for( int i = 0; i < 130; ++i )
+		h.Frame( still, 1.0 / 60.0, false, false );
+	CHECK( Logged( "Unit is Beats but the host has sent no BPM" ) );
+	CHECK( !Logged( "from the host (used as" ) );
+	h.plugin.SetBeatInfo( 128.0f, 0.0f );
+	h.Frame( still, 1.0 / 60.0, false, false );
+	CHECK( Logged( "bpm 128.00 from the host (used as 128.0)" ) );
+}
+
 static void PaletteStrips()
 {
 	constexpr int kW = 512, kRow = 28, kGap = 4;
@@ -902,6 +946,7 @@ struct Timing
 	double pass[ 4 ] = {};// luma/blur H, blur V, motion, output
 	double total     = 0.0;
 	double cpu       = 0.0;// ms on the calling thread per frame: submission, not GPU work
+	int    processFailures = 0;// ProcessOpenGL calls that did not return FF_SUCCESS
 };
 
 // Frames are submitted back to back and every query is read only after the
@@ -914,7 +959,8 @@ Timing Measure( Harness& h, const Picture& scene )
 	constexpr int kFrames = 120;
 	Timing        t;
 	for( int i = 0; i < 30; ++i )// warm up; let Motion's buffers settle
-		h.Frame( scene, 1.0 / 60.0, false, false );
+		if( !h.Frame( scene, 1.0 / 60.0, false, false ) )
+			++t.processFailures;
 
 	std::vector< GLuint > q( kFrames * 4 );
 	std::vector< bool >   used( kFrames * 4, false );// a skipped pass never begins its query
@@ -936,7 +982,8 @@ Timing Measure( Harness& h, const Picture& scene )
 		}
 	};
 	for( frame = 0; frame < kFrames; ++frame )
-		h.Frame( scene, 1.0 / 60.0, false, false );
+		if( !h.Frame( scene, 1.0 / 60.0, false, false ) )
+			++t.processFailures;
 	h.plugin.profileHook = nullptr;
 	for( int pass = 0; pass < 4; ++pass )
 	{
@@ -955,7 +1002,8 @@ Timing Measure( Harness& h, const Picture& scene )
 	for( int f = 0; f < kFrames; ++f )
 	{
 		glBeginQuery( GL_TIME_ELAPSED, q[ f ] );
-		h.Frame( scene, 1.0 / 60.0, false, false );// includes the harness's own clear of the host FBO
+		if( !h.Frame( scene, 1.0 / 60.0, false, false ) )// includes the harness's own clear of the host FBO
+			++t.processFailures;
 		glEndQuery( GL_TIME_ELAPSED );
 	}
 	for( int f = 0; f < kFrames; ++f )
@@ -974,7 +1022,8 @@ Timing Measure( Harness& h, const Picture& scene )
 	{
 		glFinish();
 		const auto start = std::chrono::steady_clock::now();
-		h.Frame( scene, 1.0 / 60.0, false, false );
+		if( !h.Frame( scene, 1.0 / 60.0, false, false ) )
+			++t.processFailures;
 		cpu.push_back( std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - start ).count() );
 	}
 	t.cpu = Median( cpu );
@@ -1017,11 +1066,22 @@ void BenchmarkAt( int w, int h )
 			const Timing again = Measure( harness, scene );
 			t.total            = std::min( t.total, again.total );
 			t.cpu              = std::min( t.cpu, again.cpu );
+			t.processFailures += again.processFailures;
 			for( int k = 0; k < 4; ++k )
 				t.pass[ k ] = std::min( t.pass[ k ], again.pass[ k ] );
 		}
-		std::printf( "  GPU %4dx%-4d %-38s total %.3f ms | per pass (flushed): luma/blurH %.3f  blurV %.3f  motion %.3f  output %.3f | CPU %.3f ms\n",
-		             w, h, c.name, t.total, t.pass[ 0 ], t.pass[ 1 ], t.pass[ 2 ], t.pass[ 3 ], t.cpu );
+		// Dokaz, da je plugin res delal: en prebran frame, izhod proti vhodu.
+		CHECK( harness.Frame( scene, 1.0 / 60.0, false, true ) );
+		size_t differing = 0;
+		for( size_t i = 0; i + 3 < harness.pixels.size() && i + 3 < harness.inputBytes.size(); i += 4 )
+			if( harness.pixels[ i ] != harness.inputBytes[ i ] || harness.pixels[ i + 1 ] != harness.inputBytes[ i + 1 ] ||
+			    harness.pixels[ i + 2 ] != harness.inputBytes[ i + 2 ] )
+				++differing;
+		std::printf( "  GPU %4dx%-4d %-38s total %.3f ms | per pass (flushed): luma/blurH %.3f  blurV %.3f  motion %.3f  output %.3f | CPU %.3f ms | %zu px differ\n",
+		             w, h, c.name, t.total, t.pass[ 0 ], t.pass[ 1 ], t.pass[ 2 ], t.pass[ 3 ], t.cpu, differing );
+		CHECK( t.processFailures == 0 );
+		CHECK( t.total > 0.0 );
+		CHECK( differing > 0 );
 		// A coarse regression guard, not the target: this GPU is shared (Arena
 		// and other test runs were up while these were measured) and a busy
 		// moment adds time. The figures above are the measurement.
@@ -1040,8 +1100,10 @@ static void Benchmark()
 
 int main()
 {
+	FFGLLog::SetLogCallback( CaptureLog );
 	TestMath();
 	TestPlugin();
+	TestBpmLog();
 	PaletteStrips();
 	SceneSnapshots();
 	Benchmark();

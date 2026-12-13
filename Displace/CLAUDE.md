@@ -130,7 +130,7 @@ texture, time driven by hand through `SetClockForTests`. Displacement is
 *measured*: a "coordinate picture" (R = x, G = y, float) comes back holding
 where each pixel was sampled from.
 
-146 checks: DisplaceMath; defaults, labels ("Period (beats)"), clamping, NaN,
+183 checks: DisplaceMath; defaults, labels ("Period (beats)"), clamping, NaN,
 unknown indices; Amount 0 and Mix 0 bit-exact (float and 8-bit); noise RMS
 0.40 × Amount and never past it, linear in Amount; Scale doubles the
 smoothness; Detail continuous; curl divergence 0.002 vs gradient 0.13;
@@ -141,9 +141,17 @@ pattern 20 px in 2 s as set; no padding bleed; luma ramp shift 10.0 px as
 computed, Angle 180/90, saturation at Amount, Clamp/Mirror at the border;
 bright disc swells/shrinks; Smear decay timing; a gap drops the history; Mix 0
 bypass restarts the smear clean; a resize is survived; host state; no GL
-errors. PNG snapshots (960×540, parameters halved from 1080p values) in
+errors; the BPM log (captured through `FFGLLog::SetLogCallback`): with Unit =
+Beats and no `SetBeatInfo`, one warning after 120 frames that the 120 BPM
+fallback is in use ("Displace: WARNING Unit is Beats but the host has sent no
+BPM"), and the first `SetBeatInfo` logged once ("Displace: bpm N from the host
+(used as N)"). PNG snapshots (960×540, parameters halved from 1080p values) in
 `build/tests/`. Timing (below) runs at the end; `DISPLACE_TIMING_ONLY=1` on the
-built binary runs only that.
+built binary runs only that. Timing also proves the plugin ran: every
+`ProcessOpenGL` must succeed, each case's output must differ from the input
+(Amount 0: be exactly the input), and each case prints an 8-bit output
+checksum plus one over all cases, so an A/B pair of `DISPLACE_TIMING_ONLY`
+runs shows whether both builds rendered the same picture.
 
 ## Performance
 

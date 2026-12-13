@@ -181,6 +181,41 @@ DifferencePlugin::~DifferencePlugin()
 	FFGLLog::LogToHost( buf );
 }
 
+// Toliko sličic z Unit = Beats brez SetBeatInfo, preden enkrat zapišemo, da
+// teče na privzetih 120 BPM (kdaj Arena pošlje beat info, še ni izmerjeno).
+static constexpr int kBpmMissingFrames = 120;
+
+void DifferencePlugin::SetBeatInfo( float newBpm, float newBarPhase )
+{
+	CFFGLPlugin::SetBeatInfo( newBpm, newBarPhase );
+	beatInfoSeen.store( true, std::memory_order_relaxed );
+}
+
+// BPM brez SetBeatInfo je tiho SDK-jevih 120. Enkrat zapiše prvo vrednost od
+// gostitelja (in kaj iz nje naredi SanitizeBpm), in enkrat, če je Unit = Beats
+// po kBpmMissingFrames sličicah še vedno brez nje. Na sličico le par primerjav.
+void DifferencePlugin::LogBpmOnce( bool beatsInUse )
+{
+	if( loggedBpmArrived )
+		return;
+	char buf[ 192 ];
+	if( beatInfoSeen.load( std::memory_order_relaxed ) )
+	{
+		loggedBpmArrived = true;
+		std::snprintf( buf, sizeof( buf ), "Difference: bpm %.2f from the host (used as %.1f)",
+		               static_cast< double >( bpm ), static_cast< double >( diffmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+		return;
+	}
+	if( beatsInUse && !loggedBpmMissing && ++beatsFramesWithoutBpm >= kBpmMissingFrames )
+	{
+		loggedBpmMissing = true;
+		std::snprintf( buf, sizeof( buf ), "Difference: WARNING Unit is Beats but the host has sent no BPM after %d frames -- using the %.0f BPM fallback",
+		               kBpmMissingFrames, static_cast< double >( diffmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+	}
+}
+
 void DifferencePlugin::SetClockForTests( std::function< double() > clock )
 {
 	testClock = std::move( clock );
@@ -277,6 +312,19 @@ bool DifferencePlugin::EnsureBuffers( int width, int height )
 	bufferHeight = height;
 	needReset    = true;
 
+	// Enkraten pregled ob (re)alokaciji, nikoli na sličico: FBO z obema
+	// izhodoma, kot ga uporablja prehod sledi. Nepopoln bi tiho risal nikamor.
+	{
+		OffscreenTarget target( fbo, trail[ 0 ], width, height, previous[ 0 ] );
+		const GLenum    status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
+		if( status != GL_FRAMEBUFFER_COMPLETE )
+		{
+			char warn[ 128 ];
+			std::snprintf( warn, sizeof( warn ), "Difference: WARNING trail framebuffer incomplete (status 0x%04x)", static_cast< unsigned >( status ) );
+			FFGLLog::LogToHost( warn );
+		}
+	}
+
 	char buf[ 128 ];
 	std::snprintf( buf, sizeof( buf ), "Difference: buffers %dx%d", width, height );
 	FFGLLog::LogToHost( buf );
@@ -337,6 +385,7 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const double frameSeconds = diffmath::ClampFrameSeconds( lastSeconds, now );
 	lastSeconds               = now;
 	const double keep         = diffmath::DecayFactor( decay, diffmath::UnitFromIndex( unitIndex ), frameSeconds, bpm );
+	LogBpmOnce( diffmath::UnitFromIndex( unitIndex ) == diffmath::Unit::Beats );
 
 	// ---- Mix 0: the output is the input, so do none of the work ----
 	// Only the output pass runs (with Mix 0 it is a straight copy). The history

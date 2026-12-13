@@ -137,15 +137,19 @@ a `FF_TYPE_STANDARD` slider, never an integer stepper.
 `tools/run_tests.sh` builds `tools/test_film.cpp` against the real
 `FilmPlugin` and its real shaders in an offscreen CGL 4.1 context: a host FBO
 bound, a 320×180 picture in a padded 512×256 texture (white padding), time
-driven by hand through `SetClockForTests`. 162 checks: FilmMath (units, BPM,
+driven by hand through `SetClockForTests`. 181 checks: FilmMath (units, BPM,
 decay, grain seed, pyramid sizes and normalisation, tint), defaults and
 labels, setter clamping and never-fail, bit-exact passthrough and Mix 0, grain
 mean/strength/size/colour/time, glow only above Threshold, halation warm and
 around-not-on, transparency, padding never leaks, trail decay at 60/30 fps,
-Beats, Frames, gap/off-on/resize resets, host state, GL errors. Then a 1080p
-snapshot and glow/halation profile, and the performance section below.
-`test_film --perf` runs only the performance section (to compare two builds
-side by side under the same GPU load).
+Beats, Frames, gap/off-on/resize resets, host state, GL errors, the BPM log
+(captured through `FFGLLog::SetLogCallback`: with Unit = Beats and no
+`SetBeatInfo`, one "Film: WARNING Unit is Beats but the host has sent no BPM"
+after 120 frames; the first `SetBeatInfo` logged once as "Film: bpm N from the
+host (used as N)"). Then a 1080p snapshot and glow/halation profile, and the
+performance section below. `test_film --perf` runs only the performance
+section (to compare two builds side by side under the same GPU load); it
+still checks that the plugin ran and prints output checksums (below).
 
 ## Performance
 
@@ -191,7 +195,14 @@ the same; the differences in those rows are inside the run-to-run noise).
 The suite's own budget checks (< 2 ms for defaults and maximum, < 0.5 ms all
 off and at Mix 0) gate on the 20th percentile of non-zero frames, not the
 median: on a shared GPU the median failed the suite for reasons not in Film,
-and Apple's GL sometimes reports 0 ns for a frame.
+and Apple's GL sometimes reports 0 ns for a frame. Upper bounds alone would
+pass with nothing rendered, so each resolution also checks the lower side:
+every `ProcessOpenGL` succeeded, defaults and maximum have measured (non-zero)
+GPU time, their output read back after the timed frames differs from the
+input, and Mix 0 is the input bit for bit. Each profile prints its output
+checksum (FNV-1a of the read-back frame; time is the test clock, so it is
+deterministic) and one line per resolution combines them: two builds compared
+with `--perf` did the same work when those lines match.
 
 What changed in the optimisation pass, and what it bought:
 

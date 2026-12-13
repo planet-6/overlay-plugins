@@ -3,6 +3,7 @@
 
 #include "BlobMath.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -43,6 +44,9 @@ public:
 	// Overridden purely to be failure-proof: FF_FAIL from any setter makes the
 	// SDK delete the instance before InitGL ever runs, with nothing logged.
 	FFResult SetTextParameter( unsigned int index, const char* value ) override;
+	// Le zato, da vemo, ali je gostitelj BPM sploh poslal: dokler ga ne, SDK
+	// drži privzetih 120 in Beats tiho teče po tem (enkratni log v LogBpmOnce).
+	void SetBeatInfo( float newBpm, float newBarPhase ) override;
 
 	// ---- Test hooks (tools/test_blobtrack.cpp); never used by Arena ----
 	// Drives time by hand so linger / smoothing tests do not depend on how
@@ -56,6 +60,9 @@ public:
 		int skipped     = 0;// frames with every ring slot still in flight
 		int discarded   = 0;// superseded by a newer result, or reset
 		int lastLatency = -1;// frames between a readback and its use
+		int notReady    = 0;// sličice, ko nobena čakajoča ograja še ni bila signalizirana (ostane star rezultat)
+		int mapFailures = 0;// glMapBufferRange vrnil nullptr: rezultat zavržen
+		int fenceFailures = 0;// glFenceSync vrnil nullptr: readback ni bil izdan
 	};
 	const ReadbackStats& ReadbackStatsForTests() const { return stats; }
 	int AnalysisWidth() const { return maskWidth; }
@@ -71,6 +78,8 @@ private:
 	void   DiscardReadbacks();
 	void   ConsumeReadbacks();
 	void   IssueReadback();
+	void   LogReadbackStats( const char* when );
+	void   LogBpmOnce( bool beatsInUse );
 
 	ffglex::FFGLShader     valueShader;  // input -> value grid (+ motion background)
 	ffglex::FFGLShader     maskShader;   // value grid -> coverage mask
@@ -119,6 +128,10 @@ private:
 	Slot          ring[ kRingSize ];
 	std::uint64_t frameCounter = 0;
 	ReadbackStats stats;
+	// Periodični log števcev (~10 s, le ob spremembi): čas zadnjega in vsota
+	// števcev takrat, da miren ali obšit efekt ne piše v log.
+	double        statsLoggedSeconds  = -1.0;
+	long long     statsLoggedActivity = -1;
 
 	// Render-thread state. Setters never touch any of it: they only store the
 	// scalars below, so no mutex is needed (see CLAUDE.md, "Threads").
@@ -156,4 +169,10 @@ private:
 	int  instanceId         = 0;
 	bool loggedProcessEntry = false;
 	bool loggedFirstRender  = false;
+
+	// BPM: enkrat, ko pride prvi SetBeatInfo, in enkrat, če Beats teče brez njega.
+	std::atomic< bool > beatInfoSeen{ false };
+	bool                loggedBpmArrived      = false;
+	bool                loggedBpmMissing      = false;
+	int                 beatsFramesWithoutBpm = 0;
 };

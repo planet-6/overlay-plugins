@@ -68,6 +68,12 @@ constexpr float kDim = 0.3f;
 // Every instance is 32 bytes; 16 k covers 64 blobs with All lines (2 016
 // segments), Crosshair and three-line labels with room to spare.
 constexpr size_t kMaxInstances = 16384;
+// Števci readbacka gredo v log največ tako pogosto (sekunde), in le če so se
+// spremenili: dovolj, da se tiha degradacija vidi, nič na sličico.
+constexpr double kStatsLogSeconds = 10.0;
+// Toliko sličic z Unit = Beats brez SetBeatInfo, preden enkrat zapišemo, da
+// teče na privzetih 120 BPM (kdaj Arena pošlje beat info, še ni izmerjeno).
+constexpr int kBpmMissingFrames = 120;
 
 std::string LoadShaderFile( const char* filename )
 {
@@ -80,6 +86,18 @@ std::string LoadShaderFile( const char* filename )
 }
 
 const char kGLSLVersion[] = "#version 410 core\n";
+
+// Enkraten pregled vezanega FBO po (re)alokaciji, nikoli na sličico: nepopoln
+// FBO bi sicer tiho risal nikamor.
+void LogIfIncomplete( const char* what )
+{
+	const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
+	if( status == GL_FRAMEBUFFER_COMPLETE )
+		return;
+	char buf[ 128 ];
+	std::snprintf( buf, sizeof( buf ), "BlobTrack: WARNING %s FBO incomplete (status 0x%04x)", what, static_cast< unsigned >( status ) );
+	FFGLLog::LogToHost( buf );
+}
 
 int RoundToInt( float value )
 {
@@ -375,6 +393,46 @@ BlobTrackPlugin::~BlobTrackPlugin()
 	FFGLLog::LogToHost( buf );
 }
 
+void BlobTrackPlugin::SetBeatInfo( float newBpm, float newBarPhase )
+{
+	CFFGLPlugin::SetBeatInfo( newBpm, newBarPhase );
+	beatInfoSeen.store( true, std::memory_order_relaxed );
+}
+
+// BPM brez SetBeatInfo je tiho SDK-jevih 120. Enkrat zapiše prvo vrednost od
+// gostitelja (in kaj iz nje naredi SanitizeBpm), in enkrat, če je Unit = Beats
+// po kBpmMissingFrames sličicah še vedno brez nje. Na sličico le par primerjav.
+void BlobTrackPlugin::LogBpmOnce( bool beatsInUse )
+{
+	if( loggedBpmArrived )
+		return;
+	char buf[ 192 ];
+	if( beatInfoSeen.load( std::memory_order_relaxed ) )
+	{
+		loggedBpmArrived = true;
+		std::snprintf( buf, sizeof( buf ), "BlobTrack: bpm %.2f from the host (used as %.1f)",
+		               static_cast< double >( bpm ), static_cast< double >( blobmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+		return;
+	}
+	if( beatsInUse && !loggedBpmMissing && ++beatsFramesWithoutBpm >= kBpmMissingFrames )
+	{
+		loggedBpmMissing = true;
+		std::snprintf( buf, sizeof( buf ), "BlobTrack: WARNING Unit is Beats but the host has sent no BPM after %d frames -- using the %.0f BPM fallback",
+		               kBpmMissingFrames, static_cast< double >( blobmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+	}
+}
+
+void BlobTrackPlugin::LogReadbackStats( const char* when )
+{
+	char buf[ 320 ];
+	std::snprintf( buf, sizeof( buf ),
+	               "BlobTrack: readback (%s) -- issued %d consumed %d not-ready %d skipped %d discarded %d map-failures %d fence-failures %d, last latency %d frame(s)",
+	               when, stats.issued, stats.consumed, stats.notReady, stats.skipped, stats.discarded, stats.mapFailures, stats.fenceFailures, stats.lastLatency );
+	FFGLLog::LogToHost( buf );
+}
+
 void BlobTrackPlugin::SetClockForTests( std::function< double() > clock )
 {
 	testClock = std::move( clock );
@@ -540,11 +598,13 @@ bool BlobTrackPlugin::EnsureBuffers( int maskW, int maskH, int outW, int outH )
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, valueTex, 0 );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, background[ i ], 0 );
 			glDrawBuffers( 2, both );// per-FBO state: set once, touches nothing of the host's
+			LogIfIncomplete( "value" );
 		}
 		{
 			ScopedFBOBinding bind( maskFbo, ScopedFBOBinding::RB_REVERT );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, maskTex, 0 );
 			glReadBuffer( GL_COLOR_ATTACHMENT0 );// also per-FBO
+			LogIfIncomplete( "mask" );
 		}
 		for( Slot& slot : ring )
 		{
@@ -569,6 +629,7 @@ bool BlobTrackPlugin::EnsureBuffers( int maskW, int maskH, int outW, int outH )
 		{
 			ScopedFBOBinding bind( overlayFbo, ScopedFBOBinding::RB_REVERT );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, overlayTex, 0 );
+			LogIfIncomplete( "overlay" );
 		}
 		outWidth  = outW;
 		outHeight = outH;
@@ -641,7 +702,13 @@ void BlobTrackPlugin::ConsumeReadbacks()
 			newest = order[ k ];
 	}
 	if( newest < 0 )
+	{
+		// Nič še ni gotovo: ta sličica obdrži prejšnji rezultat. Šteto, da se
+		// vidi, če GPU stalno zaostaja.
+		if( count > 0 )
+			++stats.notReady;
 		return;
+	}
 
 	// Everything older than the one taken is stale now.
 	for( int i = 0; i < kRingSize; ++i )
@@ -669,6 +736,12 @@ void BlobTrackPlugin::ConsumeReadbacks()
 		tracker.Update( blobs, maxMove / 100.0f, aspect );
 		++stats.consumed;
 		stats.lastLatency = static_cast< int >( frameCounter - slot.frame );
+	}
+	else
+	{
+		// Rezultat je izgubljen: šteto in prvič takoj zapisano (ne na sličico).
+		if( ++stats.mapFailures == 1 )
+			FFGLLog::LogToHost( "BlobTrack: WARNING glMapBufferRange failed on a readback -- result dropped (counted as map-failures)" );
 	}
 	glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
 }
@@ -700,6 +773,13 @@ void BlobTrackPlugin::IssueReadback()
 	slot.pending = slot.fence != nullptr;
 	slot.frame   = frameCounter;
 	glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+	// Brez ograje readbacka nikoli ne bi pobrali: ni "issued", ampak napaka.
+	if( slot.fence == nullptr )
+	{
+		if( ++stats.fenceFailures == 1 )
+			FFGLLog::LogToHost( "BlobTrack: WARNING glFenceSync returned null -- readback not issued (counted as fence-failures)" );
+		return;
+	}
 	++stats.issued;
 }
 
@@ -747,6 +827,21 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	lastSeconds                       = now;
 	const blobmath::Unit unit         = blobmath::UnitFromIndex( unitIndex );
 	const double         elapsed      = blobmath::ElapsedUnits( unit, frameSeconds, bpm );
+	LogBpmOnce( unit == blobmath::Unit::Beats );
+
+	// Števci readbacka vsakih ~kStatsLogSeconds, le če se je kaj zgodilo.
+	if( statsLoggedSeconds < 0.0 || now < statsLoggedSeconds )
+		statsLoggedSeconds = now;
+	else if( now - statsLoggedSeconds >= kStatsLogSeconds )
+	{
+		statsLoggedSeconds = now;
+		const long long activity = static_cast< long long >( stats.issued ) + stats.skipped + stats.fenceFailures;
+		if( activity != statsLoggedActivity )
+		{
+			statsLoggedActivity = activity;
+			LogReadbackStats( "periodic" );
+		}
+	}
 
 	// ---- Mix 0: the output is the input, so do none of the work ----
 	// The tracker is marked stale, so when Mix comes back up the boxes start
@@ -892,6 +987,8 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 FFResult BlobTrackPlugin::DeInitGL()
 {
 	ReleaseBuffers();
+	if( stats.issued > 0 || stats.skipped > 0 || stats.fenceFailures > 0 )
+		LogReadbackStats( "DeInitGL" );
 	for( Slot& slot : ring )
 	{
 		if( slot.pbo != 0 )

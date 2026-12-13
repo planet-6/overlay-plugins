@@ -60,11 +60,21 @@ Output plugins' root CLAUDE.md for the bug that rule came from).
 `tools/run_tests.sh` builds `tools/test_difference.cpp` against the real
 `DifferencePlugin` and its real shaders in an offscreen CGL 4.1 context: a host
 FBO bound, a 160×90 picture in a padded 256×128 texture, time driven by hand
-through `SetClockForTests`. 70 checks: DiffMath, a still frame is black, a moved
+through `SetClockForTests`. 89 checks: DiffMath, a still frame is black, a moved
 square lights, decay at 0.25/0.5 s, 30 fps = 60 fps in time, Beats at 60 BPM,
 Threshold, Softness kills a one-pixel speck but keeps a moving square, the
-Difference colours, Mix 0 is bit-exact, the gap reset, host state. PNG
+Difference colours, Mix 0 is bit-exact, the gap reset, host state; the BPM log
+(captured through `FFGLLog::SetLogCallback`): with Unit = Beats and no
+`SetBeatInfo` a warning once after 120 frames that the 120 BPM fallback is in
+use, and the first `SetBeatInfo` logged once with the value used. PNG
 snapshots go to `build/tests/`.
+
+**Logging:** besides the InitGL / first-render lines, each instance logs once
+"Difference: bpm N from the host (used as N)" when Arena's beat info first
+arrives, or once "WARNING Unit is Beats but the host has sent no BPM after 120
+frames" if Beats runs on the SDK's 120 BPM default. A "WARNING trail
+framebuffer incomplete" line after a (re)allocation means the trail pass
+cannot render on this GPU. Nothing is logged per frame.
 
 ## Overlap with Arena
 
@@ -87,7 +97,10 @@ Also from the review: uniform locations are cached at `InitGL` (the SDK's
 the trail pass entirely** — only the output pass runs, as a copy, and the
 history is marked stale so the trail restarts clean when Mix comes back.
 
-`tools/run_tests.sh` ends with a GL_TIME_ELAPSED bench. Measured with Arena
+`tools/run_tests.sh` ends with a GL_TIME_ELAPSED bench. The time is printed,
+not checked, but the bench fails the suite if `InitGL` or any `ProcessOpenGL`
+fails, or if the output (of a still gradient) equals the input at Mix 100 or
+differs from it at Mix 0 — so it cannot pass with nothing rendered. Measured with Arena
 open on the same GPU, so absolute numbers move ±30 % between runs; the ratio
 to the one-pass Mix 0 baseline is the stable figure:
 

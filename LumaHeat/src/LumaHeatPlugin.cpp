@@ -189,6 +189,15 @@ GLuint MakeFramebuffer( GLuint texture )
 	glGenFramebuffers( 1, &framebuffer );
 	glBindFramebuffer( GL_FRAMEBUFFER, framebuffer );
 	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0 );
+	// Enkraten pregled ob (re)alokaciji, nikoli na sličico: nepopoln FBO bi
+	// sicer tiho risal nikamor.
+	const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
+	if( status != GL_FRAMEBUFFER_COMPLETE )
+	{
+		char buf[ 128 ];
+		std::snprintf( buf, sizeof( buf ), "LumaHeat: WARNING framebuffer incomplete after allocation (status 0x%04x)", static_cast< unsigned >( status ) );
+		FFGLLog::LogToHost( buf );
+	}
 	glBindFramebuffer( GL_FRAMEBUFFER, static_cast< GLuint >( previous ) );
 	return framebuffer;
 }
@@ -274,6 +283,41 @@ LumaHeatPlugin::~LumaHeatPlugin()
 	char buf[ 96 ];
 	std::snprintf( buf, sizeof( buf ), "LumaHeat: destroyed instance #%d", instanceId );
 	FFGLLog::LogToHost( buf );
+}
+
+// Toliko sličic z Unit = Beats brez SetBeatInfo, preden enkrat zapišemo, da
+// teče na privzetih 120 BPM (kdaj Arena pošlje beat info, še ni izmerjeno).
+static constexpr int kBpmMissingFrames = 120;
+
+void LumaHeatPlugin::SetBeatInfo( float newBpm, float newBarPhase )
+{
+	CFFGLPlugin::SetBeatInfo( newBpm, newBarPhase );
+	beatInfoSeen.store( true, std::memory_order_relaxed );
+}
+
+// BPM brez SetBeatInfo je tiho SDK-jevih 120. Enkrat zapiše prvo vrednost od
+// gostitelja (in kaj iz nje naredi SanitizeBpm), in enkrat, če je Unit = Beats
+// po kBpmMissingFrames sličicah še vedno brez nje. Na sličico le par primerjav.
+void LumaHeatPlugin::LogBpmOnce( bool beatsInUse )
+{
+	if( loggedBpmArrived )
+		return;
+	char buf[ 192 ];
+	if( beatInfoSeen.load( std::memory_order_relaxed ) )
+	{
+		loggedBpmArrived = true;
+		std::snprintf( buf, sizeof( buf ), "LumaHeat: bpm %.2f from the host (used as %.1f)",
+		               static_cast< double >( bpm ), static_cast< double >( heatmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+		return;
+	}
+	if( beatsInUse && !loggedBpmMissing && ++beatsFramesWithoutBpm >= kBpmMissingFrames )
+	{
+		loggedBpmMissing = true;
+		std::snprintf( buf, sizeof( buf ), "LumaHeat: WARNING Unit is Beats but the host has sent no BPM after %d frames -- using the %.0f BPM fallback",
+		               kBpmMissingFrames, static_cast< double >( heatmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+	}
 }
 
 void LumaHeatPlugin::SetClockForTests( std::function< double() > clock )
@@ -510,6 +554,7 @@ FFResult LumaHeatPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const double frameSeconds = heatmath::ClampFrameSeconds( lastSeconds, now );
 	lastSeconds               = now;
 	const double keep         = heatmath::DecayFactor( decay, heatmath::UnitFromIndex( unitIndex ), frameSeconds, bpm );
+	LogBpmOnce( heatmath::UnitFromIndex( unitIndex ) == heatmath::Unit::Beats );
 	++frameCounter;
 
 	HostState host;// captured here, given back before the output pass

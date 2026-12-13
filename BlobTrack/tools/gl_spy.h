@@ -20,6 +20,10 @@ struct GlSpyCounters
 	int queryReads          = 0;
 	int getTexImages        = 0;
 	int maps                = 0;
+	// Vbrizgane napake (le test): naslednjih N klicev vrne nullptr, da test
+	// dokaže, da plugin napako prešteje in zapiše, namesto da tiho izgine.
+	int failNextMaps   = 0;
+	int failNextFences = 0;
 };
 GlSpyCounters& GlSpy();
 
@@ -31,6 +35,7 @@ void   SpyGetQueryObjectui64v( GLuint id, GLenum pname, GLuint64* params );
 void   SpyGetQueryObjectuiv( GLuint id, GLenum pname, GLuint* params );
 void   SpyGetTexImage( GLenum target, GLint level, GLenum format, GLenum type, void* pixels );
 void*  SpyMapBufferRange( GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access );
+GLsync SpyFenceSync( GLenum condition, GLbitfield flags );
 
 #define glReadPixels SpyReadPixels
 #define glClientWaitSync SpyClientWaitSync
@@ -40,3 +45,4 @@ void*  SpyMapBufferRange( GLenum target, GLintptr offset, GLsizeiptr length, GLb
 #define glGetQueryObjectuiv SpyGetQueryObjectuiv
 #define glGetTexImage SpyGetTexImage
 #define glMapBufferRange SpyMapBufferRange
+#define glFenceSync SpyFenceSync

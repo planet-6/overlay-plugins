@@ -33,6 +33,7 @@
 #undef glGetQueryObjectuiv
 #undef glGetTexImage
 #undef glMapBufferRange
+#undef glFenceSync
 
 #include <OpenGL/OpenGL.h>
 
@@ -100,7 +101,40 @@ void SpyGetTexImage( GLenum target, GLint level, GLenum format, GLenum type, voi
 void* SpyMapBufferRange( GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access )
 {
 	++GlSpy().maps;
+	if( GlSpy().failNextMaps > 0 )
+	{
+		--GlSpy().failNextMaps;
+		return nullptr;
+	}
 	return glMapBufferRange( target, offset, length, access );
+}
+GLsync SpyFenceSync( GLenum condition, GLbitfield flags )
+{
+	if( GlSpy().failNextFences > 0 )
+	{
+		--GlSpy().failNextFences;
+		return nullptr;
+	}
+	return glFenceSync( condition, flags );
+}
+
+// Kar plugin pošlje v log gostitelja: test preveri, da so enkratna opozorila
+// (BPM, napake readbacka) res zapisana.
+std::vector< std::string >& Logs()
+{
+	static std::vector< std::string > lines;
+	return lines;
+}
+void CaptureLog( char* line )
+{
+	Logs().push_back( line );
+}
+bool Logged( const char* needle )
+{
+	for( const std::string& line : Logs() )
+		if( line.find( needle ) != std::string::npos )
+			return true;
+	return false;
 }
 
 static int failures = 0;
@@ -1488,14 +1522,73 @@ static void TestPlugin()
 		CHECK( s.finishes == 0 );
 		CHECK( s.queryReads == 0 );
 		CHECK( s.getTexImages == 0 );
-		CHECK( s.maps == h.plugin.ReadbackStatsForTests().consumed );
+		CHECK( s.maps == h.plugin.ReadbackStatsForTests().consumed + h.plugin.ReadbackStatsForTests().mapFailures );
+		CHECK( h.plugin.ReadbackStatsForTests().mapFailures == 0 );
+		CHECK( h.plugin.ReadbackStatsForTests().fenceFailures == 0 );
 		std::printf( "  readback: %d issued, %d consumed, %d skipped, %d discarded; %d fence polls, all zero-timeout\n",
 		             h.plugin.ReadbackStatsForTests().issued, h.plugin.ReadbackStatsForTests().consumed,
 		             h.plugin.ReadbackStatsForTests().skipped, h.plugin.ReadbackStatsForTests().discarded, s.clientWaits );
 	}
 
+	// -- Napake readbacka so preštete in zapisane, ne tihe --
+	{
+		const BlobTrackPlugin::ReadbackStats& st = h.plugin.ReadbackStatsForTests();
+		h.Frame( two );
+		h.Frame( two );
+		const int consumedBefore = st.consumed;
+		GlSpy().failNextMaps     = 1;
+		h.Frame( two );
+		CHECK( st.mapFailures == 1 );
+		CHECK( st.consumed == consumedBefore );// the failed map was not counted as consumed
+		CHECK( Logged( "glMapBufferRange failed" ) );
+		h.Frame( two );
+		CHECK( st.consumed == consumedBefore + 1 );// and the next one works again
+
+		const int issuedBefore = st.issued;
+		GlSpy().failNextFences = 1;
+		h.Frame( two );
+		CHECK( st.fenceFailures == 1 );
+		CHECK( st.issued == issuedBefore );// no fence = not issued (it could never be polled)
+		CHECK( Logged( "glFenceSync returned null" ) );
+		h.Frame( two );
+		CHECK( st.issued == issuedBefore + 1 );
+
+		// The counters reach the log every ~10 s.
+		Logs().clear();
+		h.Frame( two, 11.0 );
+		CHECK( Logged( "readback (periodic)" ) );
+		CHECK( GlSpy().failNextMaps == 0 && GlSpy().failNextFences == 0 );
+	}
+
 	CHECK( h.hostStateKept );
 	CHECK( !h.glError );
+	h.Release();
+	CHECK( Logged( "readback (DeInitGL)" ) );
+}
+
+// BPM ne sme tiho ostati na privzetih 120: plugin enkrat zapiše, če Beats teče
+// brez SetBeatInfo, in enkrat, ko prava vrednost pride.
+static void TestBpmLog()
+{
+	Harness h( 320, 180 );
+	if( !h.Init() )
+	{
+		std::printf( "FAIL could not init the plugin (BPM log)\n" );
+		++failures;
+		return;
+	}
+	Logs().clear();// earlier instances logged their own BPM lines
+	Picture none( h.W, h.H );
+	h.Frame( none );
+	CHECK( !Logged( "has sent no BPM" ) );// Seconds: no reason to complain
+	h.Set( P_UNIT, 2.0f );
+	for( int i = 0; i < 130; ++i )
+		h.Frame( none );
+	CHECK( Logged( "Unit is Beats but the host has sent no BPM" ) );
+	CHECK( !Logged( "from the host (used as" ) );
+	h.plugin.SetBeatInfo( 128.0f, 0.0f );
+	h.Frame( none );
+	CHECK( Logged( "bpm 128.00 from the host (used as 128.0)" ) );
 	h.Release();
 }
 
@@ -1575,6 +1668,7 @@ int main()
 	}
 	CGLDestroyPixelFormat( pix );
 	CGLSetCurrentContext( ctx );
+	FFGLLog::SetLogCallback( CaptureLog );
 
 	TestTime();
 	TestLabeling();
@@ -1582,6 +1676,7 @@ int main()
 	TestTracker();
 	TestOverlay();
 	TestPlugin();
+	TestBpmLog();
 	Snapshots();
 	std::printf( "BlobTrack tests: %d checks, %d failure(s)\n", checks, failures );
 	return failures == 0 ? 0 : 1;

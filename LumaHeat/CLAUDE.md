@@ -139,7 +139,7 @@ an analytic fit would be an approximation of a palette people recognise by eye.
 `tools/run_tests.sh` builds `tools/test_lumaheat.cpp` against the real
 `LumaHeatPlugin` and its real shaders in an offscreen CGL 4.1 context: a host
 FBO bound, a 160×90 picture in a padded 256×128 texture (padding magenta), time
-driven by hand through `SetClockForTests`. **232 checks**: palette list and
+driven by hand through `SetClockForTests`. **276 checks**: palette list and
 stops, measured end colours (FLIR iron `#000013`…`#FFFFFB`, row 216 = `#E74813`),
 luminance never falls along Ironbow/White Hot/Glowbow/Inferno/Magma/Arctic/Lava,
 Black Hot = inverted White Hot (CPU and on screen), a ramp through **every**
@@ -149,8 +149,16 @@ kept, Blur 0 sharp, Blur softens, no padding leak, no halo on a transparent
 logo, Noise 0 deterministic and zero-mean, motion heats a moved square, 10 % at
 0.25 s and 1 % at 0.5 s of a 0.5 s decay, 30 fps = 60 fps in time, Beats at 60
 BPM, half Motion = half heat, gap reset, Motion 0/re-enable, the half-res path,
-Mix 0 bit-exact, host state, no GL errors, setters clamp; and the benchmark at
-1920×1080 and 2048×768 (a coarse < 2 ms guard per config, no GL errors).
+Mix 0 bit-exact, host state, no GL errors, setters clamp; the BPM log
+(captured through `FFGLLog::SetLogCallback`: with Unit = Beats and no
+`SetBeatInfo`, one "LumaHeat: WARNING Unit is Beats but the host has sent no
+BPM" after 120 frames; the first `SetBeatInfo` logged once as "LumaHeat: bpm N
+from the host (used as N)"); and the benchmark at 1920×1080 and 2048×768 (a
+coarse < 2 ms guard per config, no GL errors, and proof that it ran: every
+`ProcessOpenGL` succeeded, the total GPU time is non-zero, and a frame read
+back after the timing differs from the input). A "LumaHeat: WARNING
+framebuffer incomplete after allocation" log line means a target is unusable
+on this GPU; it is checked once per (re)allocation, never per frame.
 
 PNG snapshots in `build/tests/`: `palettes.png` (every palette as a strip, in
 option order), `scene_0_input.png` (a non-symmetric scene: sun top left, figure

@@ -55,6 +55,25 @@ static int checks   = 0;
 		}                                                                                             \
 	} while( 0 )
 
+// Kar plugin pošlje v log gostitelja: test preveri, da so enkratna opozorila
+// (npr. BPM) res zapisana.
+static std::vector< std::string >& Logs()
+{
+	static std::vector< std::string > lines;
+	return lines;
+}
+static void CaptureLog( char* line )
+{
+	Logs().push_back( line );
+}
+static bool Logged( const char* needle )
+{
+	for( const std::string& line : Logs() )
+		if( line.find( needle ) != std::string::npos )
+			return true;
+	return false;
+}
+
 // ---------------------------------------------------------------------------
 // 1. DisplaceMath
 // ---------------------------------------------------------------------------
@@ -1209,6 +1228,31 @@ static double Quantile( std::vector< double > v, double q )
 	return v.empty() ? 0.0 : v[ static_cast< size_t >( q * ( v.size() - 1 ) ) ];
 }
 
+// BPM ne sme tiho ostati na privzetih 120: plugin enkrat zapiše, če Beats teče
+// brez SetBeatInfo, in enkrat, ko prava vrednost pride.
+static void TestBpmLog()
+{
+	Harness h( 160, 90, 256, 128, GL_RGBA8 );
+	if( !h.Init() )
+	{
+		std::printf( "FAIL could not init the plugin (BPM log)\n" );
+		++failures;
+		return;
+	}
+	h.Upload( TestPicture( 160, 90 ) );
+	Logs().clear();
+	h.Frame( kDt, false );
+	CHECK( !Logged( "has sent no BPM" ) );// Seconds: no reason to complain
+	h.Set( P_UNIT, 2.0f );
+	for( int i = 0; i < 130; ++i )
+		h.Frame( kDt, false );
+	CHECK( Logged( "Unit is Beats but the host has sent no BPM" ) );
+	CHECK( !Logged( "from the host (used as" ) );
+	h.plugin->SetBeatInfo( 128.0f, 0.0f );
+	h.Frame( kDt, false );
+	CHECK( Logged( "bpm 128.00 from the host (used as 128.0)" ) );
+}
+
 static void Timing()
 {
 	struct Size
@@ -1227,6 +1271,10 @@ static void Timing()
 		{ "amount 0", 0, 0, 320, 1.5f, 0, 0 },
 	};
 	std::printf( "  GPU ms, 5th percentiles              luma   field  smear  output | total  (median)\n" );
+	// Dokaz, da so meritve res tekle: ProcessOpenGL uspe, izhod ni vhod (razen
+	// Amount 0, ki je točna kopija), in kontrolna vsota izhoda (8-bitno
+	// zaokrožen, FNV-1a) za primerjavo A/B gradenj z DISPLACE_TIMING_ONLY.
+	std::uint64_t allChecksums = 1469598103934665603ull;
 	for( const Size& z : { Size{ 1920, 1080, 2048, 1088 }, Size{ 2048, 768, 2048, 768 }, Size{ 1536, 1024, 1536, 1024 } } )
 	{
 		Harness h( z.w, z.h, z.hw, z.hh, GL_RGBA8 );
@@ -1256,10 +1304,12 @@ static void Timing()
 			// (Tried and dropped: queries read 8 frames late, and one query
 			// around a 20-frame batch -- on Apple's GL both also time the gaps
 			// while the CPU submits, and came out 2-3x higher and noisier.)
+			int processFailures = 0;
 			h.plugin->EnableProfiling( true );
 			for( int i = 0; i < 200; ++i )
 			{
-				h.Frame( kDt, false );
+				if( !h.Frame( kDt, false ) )
+					++processFailures;
 				glFinish();
 			}
 			h.plugin->EnableProfiling( false );
@@ -1270,22 +1320,52 @@ static void Timing()
 			h.timeTotal = true;
 			for( int i = 0; i < 200; ++i )
 			{
-				h.Frame( kDt, false );
+				if( !h.Frame( kDt, false ) )
+					++processFailures;
 				glFinish();
 			}
 			h.timeTotal                       = false;
 			const std::vector< double > total = h.TakeTotals();
 			const double                t     = Quantile( total, 0.05 );
-			std::printf( "  %4dx%-4d %-22s %6.3f %6.3f %6.3f %6.3f | %6.3f %6.3f\n", z.w, z.h, c.name,
-			             pass[ 0 ], pass[ 1 ], pass[ 2 ], pass[ 3 ], t, Quantile( total, 0.5 ) );
+			if( !h.Frame( kDt, true ) )
+				++processFailures;
+			size_t        differing = 0;
+			std::uint64_t sum       = 1469598103934665603ull;
+			for( size_t i = 0; i < h.pixels.size(); i += 4 )
+			{
+				bool differs = false;
+				for( int k = 0; k < 4; ++k )
+				{
+					const float v = h.pixels[ i + k ];
+					sum = ( sum ^ static_cast< std::uint64_t >( std::lround( std::min( std::max( v, 0.0f ), 1.0f ) * 255.0f ) ) ) * 1099511628211ull;
+					if( k < 3 && i + k < h.inputReadback.size() && std::fabs( v - h.inputReadback[ i + k ] ) > 0.5f / 255.0f )
+						differs = true;
+				}
+				if( differs )
+					++differing;
+			}
+			allChecksums = ( allChecksums ^ sum ) * 1099511628211ull;
+			std::printf( "  %4dx%-4d %-22s %6.3f %6.3f %6.3f %6.3f | %6.3f %6.3f | %zu px differ, out %016llx\n", z.w, z.h, c.name,
+			             pass[ 0 ], pass[ 1 ], pass[ 2 ], pass[ 3 ], t, Quantile( total, 0.5 ), differing, static_cast< unsigned long long >( sum ) );
 			CHECK( t < 2.0 );
+			CHECK( processFailures == 0 );
+			if( c.amount > 0.0f )
+			{
+				CHECK( !total.empty() && Quantile( total, 0.5 ) > 0.0 );
+				CHECK( differing > 0 );
+			}
+			else
+				CHECK( differing == 0 );// Amount 0, no smear: the input, untouched
 		}
 		CHECK( !h.glError );
 	}
+	std::printf( "  output checksum over all timing cases: %016llx (compare A/B builds with DISPLACE_TIMING_ONLY=1)\n",
+	             static_cast< unsigned long long >( allChecksums ) );
 }
 
 int main()
 {
+	FFGLLog::SetLogCallback( CaptureLog );
 	TestMath();
 	if( !MakeContext() )
 	{
@@ -1303,6 +1383,7 @@ int main()
 	TestLuma();
 	TestSmear();
 	TestEightBit();
+	TestBpmLog();
 	Snapshots();
 	Timing();
 	std::printf( "Displace tests: %d checks, %d failure(s)\n", checks, failures );

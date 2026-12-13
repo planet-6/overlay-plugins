@@ -51,6 +51,25 @@ static int checks   = 0;
 		}                                                                                             \
 	} while( 0 )
 
+// Kar plugin pošlje v log gostitelja: test preveri, da so enkratna opozorila
+// (npr. BPM) res zapisana.
+static std::vector< std::string >& Logs()
+{
+	static std::vector< std::string > lines;
+	return lines;
+}
+static void CaptureLog( char* line )
+{
+	Logs().push_back( line );
+}
+static bool Logged( const char* needle )
+{
+	for( const std::string& line : Logs() )
+		if( line.find( needle ) != std::string::npos )
+			return true;
+	return false;
+}
+
 // ---------------------------------------------------------------------------
 // 1. MoshMath
 // ---------------------------------------------------------------------------
@@ -1185,6 +1204,32 @@ static void TestPlugin()
 
 // ---------------------------------------------------------------------------
 // 3. GPU time
+// BPM ne sme tiho ostati na privzetih 120: plugin enkrat zapiše, če Beats teče
+// brez SetBeatInfo, in enkrat, ko prava vrednost pride.
+static void TestBpmLog()
+{
+	Harness h;
+	if( !h.Init() )
+	{
+		std::printf( "FAIL could not init the plugin (BPM log)\n" );
+		++failures;
+		return;
+	}
+	Logs().clear();
+	const Picture still;
+	h.Frame( still, 1.0 / 60.0 );
+	CHECK( !Logged( "has sent no BPM" ) );// Seconds: no reason to complain
+	h.Set( P_UNIT, 2.0f );
+	for( int i = 0; i < 130; ++i )
+		h.Frame( still, 1.0 / 60.0 );
+	CHECK( Logged( "Unit is Beats but the host has sent no BPM" ) );
+	CHECK( !Logged( "from the host (used as" ) );
+	h.plugin.SetBeatInfo( 128.0f, 0.0f );
+	h.Frame( still, 1.0 / 60.0 );
+	CHECK( Logged( "bpm 128.00 from the host (used as 128.0)" ) );
+	h.plugin.DeInitGL();
+}
+
 // ---------------------------------------------------------------------------
 // One ProcessOpenGL at a show resolution, timed with GL_TIME_ELAPSED around
 // ISOLATED frames (glFinish before and after: a query that also spans the CPU
@@ -1228,7 +1273,7 @@ static void Bench( int width, int height )
 	double         now = 0.0;
 	plugin.SetClockForTests( [ & ] { return now; } );
 	FFGLViewportStruct vp = { 0, 0, static_cast< FFUInt32 >( width ), static_cast< FFUInt32 >( height ) };
-	plugin.InitGL( &vp );
+	CHECK( plugin.InitGL( &vp ) == FF_SUCCESS );
 	plugin.SetFloatParameter( P_REFRESH, 0.0f );// no I-frames in the measured frames: the full path
 
 	FFGLTextureStruct   tex  = { static_cast< FFUInt32 >( width ), static_cast< FFUInt32 >( height ),
@@ -1249,6 +1294,7 @@ static void Bench( int width, int height )
 	};
 	constexpr int         kSetups = 4;
 	std::vector< double > ms[ kSetups ];
+	int                   processFailures = 0;
 	for( int round = 0; round < 40; ++round )
 	{
 		for( int s = 0; s < kSetups; ++s )
@@ -1266,7 +1312,8 @@ static void Bench( int width, int height )
 				glBindTexture( GL_TEXTURE_2D, 0 );
 				glFinish();
 				glBeginQuery( GL_TIME_ELAPSED, query );
-				plugin.ProcessOpenGL( &gl );
+				if( plugin.ProcessOpenGL( &gl ) != FF_SUCCESS )
+					++processFailures;
 				glEndQuery( GL_TIME_ELAPSED );
 				glFinish();
 				GLuint64 ns = 0;
@@ -1283,6 +1330,47 @@ static void Bench( int width, int height )
 		             ms[ s ][ ms[ s ].size() / 10 ], ms[ s ][ ms[ s ].size() / 2 ] );
 	}
 
+	// Dokaz, da je vsaka postavitev res delala: izhod proti vhodu zadnje
+	// sličice (Mix 0 mora biti točna kopija, ostale ne smejo biti).
+	{
+		std::vector< std::uint8_t > outPx( static_cast< size_t >( width ) * height * 4 );
+		for( int s = 0; s < kSetups; ++s )
+		{
+			plugin.SetFloatParameter( P_MIX, setups[ s ].mix );
+			plugin.SetFloatParameter( P_BLOCK_SIZE, setups[ s ].block );
+			plugin.SetFloatParameter( P_MOTION, setups[ s ].motion );
+			int last = 0;
+			for( int i = 0; i < 6; ++i )
+			{
+				now += 1.0 / 60.0;
+				last = i & 1;
+				glBindTexture( GL_TEXTURE_2D, input );
+				glTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, hw, hh, GL_RGBA, GL_UNSIGNED_BYTE, texels[ last ].data() );
+				glBindTexture( GL_TEXTURE_2D, 0 );
+				if( plugin.ProcessOpenGL( &gl ) != FF_SUCCESS )
+					++processFailures;
+			}
+			glBindFramebuffer( GL_FRAMEBUFFER, fbo );
+			glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+			glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, outPx.data() );
+			glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+			size_t differing = 0;
+			for( int y = 0; y < height; ++y )
+				for( int x = 0; x < width; ++x )
+				{
+					const std::uint8_t* o = &outPx[ ( static_cast< size_t >( y ) * width + x ) * 4 ];
+					const std::uint8_t* t = &texels[ last ][ ( static_cast< size_t >( y ) * hw + x ) * 4 ];
+					if( o[ 0 ] != t[ 0 ] || o[ 1 ] != t[ 1 ] || o[ 2 ] != t[ 2 ] )
+						++differing;
+				}
+			std::printf( "  GPU %4dx%-4d %-38s %zu px differ from the input\n", width, height, setups[ s ].label, differing );
+			if( setups[ s ].mix > 0.0f )
+				CHECK( differing > 0 );
+			else
+				CHECK( differing == 0 );
+		}
+	}
+
 	// Where the defaults' time goes, per pass (isolated frames, medians).
 	{
 		plugin.SetFloatParameter( P_MIX, 100.0f );
@@ -1297,7 +1385,8 @@ static void Bench( int width, int height )
 			glTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, hw, hh, GL_RGBA, GL_UNSIGNED_BYTE, texels[ i & 1 ].data() );
 			glBindTexture( GL_TEXTURE_2D, 0 );
 			glFinish();
-			plugin.ProcessOpenGL( &gl );
+			if( plugin.ProcessOpenGL( &gl ) != FF_SUCCESS )
+				++processFailures;
 			glFinish();
 			if( i >= 5 )
 				for( int k = 0; k < DatamoshPlugin::kPassCount; ++k )
@@ -1313,6 +1402,7 @@ static void Bench( int width, int height )
 		}
 		std::printf( " ms\n" );
 	}
+	CHECK( processFailures == 0 );
 
 	plugin.DeInitGL();
 	glDeleteQueries( 1, &query );
@@ -1323,8 +1413,10 @@ static void Bench( int width, int height )
 
 int main()
 {
+	FFGLLog::SetLogCallback( CaptureLog );
 	TestMath();
 	TestPlugin();
+	TestBpmLog();
 	if( failures == 0 || getenv( "DATAMOSH_BENCH" ) )
 	{
 		Bench( 1920, 1080 );

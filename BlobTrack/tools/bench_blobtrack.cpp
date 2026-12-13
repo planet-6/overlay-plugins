@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <thread>
 #include <vector>
 
 namespace
@@ -40,6 +41,29 @@ int NextPow2( int v )
 }
 
 constexpr int kFrames = 8;
+
+// Bench ni le merilnik: če plugin ne teče zares (InitGL ali ProcessOpenGL
+// spodleti, readback se nikoli ne vrne, izhod je enak vhodu), main vrne 1.
+int benchFailures = 0;
+
+#define BENCH_CHECK( cond )                                                    \
+	do                                                                         \
+	{                                                                          \
+		if( !( cond ) )                                                        \
+		{                                                                      \
+			std::printf( "  BENCH FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond ); \
+			++benchFailures;                                                   \
+		}                                                                      \
+	} while( 0 )
+
+std::vector< std::uint8_t > ReadFbo( GLuint fbo, int w, int h )
+{
+	std::vector< std::uint8_t > px( static_cast< size_t >( w ) * h * 4 );
+	glBindFramebuffer( GL_FRAMEBUFFER, fbo );
+	glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+	glReadPixels( 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data() );
+	return px;
+}
 
 // `blobs` bright discs drifting across a dim gradient.
 std::vector< GLuint > MakeScene( int w, int h, int hw, int hh, int blobs )
@@ -175,8 +199,10 @@ void Bench( int w, int h )
 	if( plugin.InitGL( &vp ) != FF_SUCCESS )
 	{
 		std::printf( "  InitGL failed\n" );
+		++benchFailures;
 		return;
 	}
+	int  processFailures = 0;
 	auto run = [ & ]( const std::vector< GLuint >& scene ) {
 		return [ &, scene ]( int i ) {
 			now += 1.0 / 60.0;
@@ -185,7 +211,8 @@ void Bench( int w, int h )
 			ProcessOpenGLStruct gl   = { 1, &list, fbo };
 			glBindFramebuffer( GL_FRAMEBUFFER, fbo );
 			glViewport( 0, 0, w, h );
-			plugin.ProcessOpenGL( &gl );
+			if( plugin.ProcessOpenGL( &gl ) != FF_SUCCESS )
+				++processFailures;
 		};
 	};
 
@@ -204,6 +231,57 @@ void Bench( int w, int h )
 	Print( w, h, "Mix 0 (bypass)", Measure( run( scene12 ) ), base.gpuMedian );
 	std::printf( "  %4dx%-4d tracked: %d blobs (12-disc scene), %d (64-disc scene); readback latency %d frame(s), %d skipped\n",
 	             w, h, tracked12, tracked64, plugin.ReadbackStatsForTests().lastLatency, plugin.ReadbackStatsForTests().skipped );
+
+	// Taktno, ~60 fps kot v Areni: GPU ima med sličicami čas, zato se mora
+	// asinhroni readback res vrniti, z zamikom 1, največ 2 sličici. Zgornje
+	// meritve pošiljajo sličice brez premora in tega ne dokažejo.
+	{
+		plugin.SetFloatParameter( 5, 2.0f );   // back to the defaults: Min Size
+		plugin.SetFloatParameter( 7, 16.0f );  // Max Blobs
+		plugin.SetFloatParameter( 12, 0.0f );  // Box
+		plugin.SetFloatParameter( 13, 0.0f );  // Fill None
+		plugin.SetFloatParameter( 14, 1.0f );  // Lines Nearest
+		plugin.SetFloatParameter( 15, 1.0f );  // Labels ID
+		plugin.SetFloatParameter( 23, 100.0f );// Mix
+		const BlobTrackPlugin::ReadbackStats before = plugin.ReadbackStatsForTests();
+		auto                                 paced  = run( scene12 );
+		constexpr int                        kPaced = 90;
+		for( int i = 0; i < kPaced; ++i )
+		{
+			const auto t0 = std::chrono::steady_clock::now();
+			paced( i );
+			glFlush();
+			std::this_thread::sleep_until( t0 + std::chrono::microseconds( 16667 ) );
+		}
+		const BlobTrackPlugin::ReadbackStats& after = plugin.ReadbackStatsForTests();
+		const int consumed = after.consumed - before.consumed;
+		std::printf( "  %4dx%-4d paced 60 fps, %d frames: %d consumed, %d not ready, %d skipped, last latency %d frame(s), %d tracked\n",
+		             w, h, kPaced, consumed, after.notReady - before.notReady, after.skipped - before.skipped, after.lastLatency,
+		             static_cast< int >( plugin.TrackerForTests().Tracks().size() ) );
+		BENCH_CHECK( consumed > 0 );
+		BENCH_CHECK( after.lastLatency >= 1 && after.lastLatency <= 2 );
+		BENCH_CHECK( after.mapFailures == 0 && after.fenceFailures == 0 );
+		BENCH_CHECK( !plugin.TrackerForTests().Tracks().empty() );
+
+		// The output at defaults is not the input: the boxes are really drawn.
+		paced( 0 );
+		const std::vector< std::uint8_t > out = ReadFbo( fbo, w, h );
+		glBindFramebuffer( GL_FRAMEBUFFER, fbo );
+		glViewport( 0, 0, w, h );
+		glUseProgram( copy.GetGLID() );
+		glActiveTexture( GL_TEXTURE0 );
+		glBindTexture( GL_TEXTURE_2D, scene12[ 0 ] );
+		glUniform2f( maxUVLoc, static_cast< float >( w ) / hw, static_cast< float >( h ) / hh );
+		quad.Draw();
+		const std::vector< std::uint8_t > in = ReadFbo( fbo, w, h );
+		size_t differing = 0;
+		for( size_t i = 0; i < out.size(); i += 4 )
+			if( out[ i ] != in[ i ] || out[ i + 1 ] != in[ i + 1 ] || out[ i + 2 ] != in[ i + 2 ] )
+				++differing;
+		std::printf( "  %4dx%-4d defaults: %zu of %d pixels differ from the input\n", w, h, differing, w * h );
+		BENCH_CHECK( differing > 0 );
+	}
+	BENCH_CHECK( processFailures == 0 );
 
 	plugin.DeInitGL();
 	copy.FreeGLResources();
@@ -242,5 +320,7 @@ int main( int argc, char** argv )
 		Bench( 1920, 1080 );
 		Bench( 2048, 768 );
 	}
-	return 0;
+	if( benchFailures > 0 )
+		std::printf( "BlobTrack bench: %d failed check(s)\n", benchFailures );
+	return benchFailures == 0 ? 0 : 1;
 }

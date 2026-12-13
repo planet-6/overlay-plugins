@@ -197,7 +197,7 @@ shaders in an offscreen CGL 4.1 context: a host FBO bound, the picture in a
 padded power-of-two texture with yellow padding, non-default host GL state
 (program, VAO, array buffer, pack alignment 8, unit 1 active, a texture on
 unit 0, depth test, blend `SRC_ALPHA, ONE`, a clear colour) that must come back
-exactly, time driven by hand. **234 checks**, 0 failures:
+exactly, time driven by hand. **251 checks**, 0 failures:
 
 - time units, BPM, smoothing composition, KeepFactor at 24/60/144 fps, reset;
 - labelling: exact boxes and centroids, both diagonals, U and comb shapes
@@ -221,7 +221,15 @@ exactly, time driven by hand. **234 checks**, 0 failures:
   Dimmed, Transparent alpha, a red colour; Darkness, Color (key hue picks red,
   then green), Motion (a still square is absorbed, a moving one tracked); Min
   Size and Max Blobs; a 2 s gap resets IDs; **Mix 0 bit-exact** and with no
-  readback issued; the no-stall spy checks; host state; no GL errors.
+  readback issued; the no-stall spy checks; host state; no GL errors;
+- readback failures are counted and logged, not silent: the spy injects a
+  null `glMapBufferRange` (counted in `mapFailures`, not in `consumed`) and a
+  null `glFenceSync` (counted in `fenceFailures`, not in `issued`), each
+  logged once; the periodic and `DeInitGL` counter lines reach the log;
+- BPM: with Unit = Beats and no `SetBeatInfo` the plugin warns once after 120
+  frames that it runs on the 120 BPM fallback; the first `SetBeatInfo` is
+  logged once with the value used. The test captures the host log through
+  `FFGLLog::SetLogCallback`.
 
 PNG snapshots land in `build/tests/`: `t1_*`/`t2_*` for the numeric cases and
 `s_<look>_f12/f32/f50.png` of a non-symmetric moving scene (a big disc on a
@@ -257,6 +265,14 @@ loop the ring is often full (~550 of 600 frames skip their readback) because
 the bench submits frames far faster than real time; in a host paced at 60 fps
 the GPU finishes a frame's tiny passes long before the next poll, and the
 latency is one frame.
+
+That last claim is checked, not assumed: after the timed cases the bench runs
+**90 frames paced at ~60 fps** (sleep to 16.7 ms, `glFlush`) at the defaults
+and fails (exit 1, which fails `run_tests.sh`) unless readbacks were consumed,
+the last latency is 1 or 2 frames, nothing failed to map or fence, and blobs
+are tracked. It also fails if `InitGL` or any `ProcessOpenGL` fails, or if the
+output at the defaults equals a plain copy of the input (the boxes must really
+be drawn).
 
 Where it goes: the value and mask passes are ~0.06 Mpx in total and cost
 nothing measurable; the GPU time is the overlay clear + instanced draw at
@@ -327,12 +343,23 @@ this.
    expected — or more than that (would mean the readback is running 2–3 frames
    behind on Arena's GPU).
 2. Watch Arena's frame time with the effect on and off (and the Arena log for
-   "BlobTrack: first render" and the mask size); it should not move.
+   "BlobTrack: first render" and the mask size); it should not move. Every
+   ~10 s (only when something changed) and at `DeInitGL` the log has a line
+   "BlobTrack: readback (periodic|DeInitGL) -- issued, consumed, not-ready,
+   skipped, discarded, map-failures, fence-failures, last latency". In a show
+   `consumed` should track `issued`, with `skipped`, `map-failures` and
+   `fence-failures` at 0; a "WARNING glMapBufferRange failed" or "glFenceSync
+   returned null" line is logged once, the first time it happens. A
+   "WARNING ... FBO incomplete" line after an allocation means a target is
+   unusable on this GPU.
 3. Source = Motion on a static-camera shot; then Color with Key Hue on a
    coloured light; then Darkness on a bright background. Confirm Key Hue /
    Adapt show and hide with Source.
 4. Let a blob leave and re-enter within Linger (same ID) and after it (new
-   ID); switch Unit to Beats and check the labels say "(beats)".
+   ID); switch Unit to Beats and check the labels say "(beats)". The log
+   should show "BlobTrack: bpm N from the host (used as N)" once per
+   instance; "WARNING Unit is Beats but the host has sent no BPM" means Beats
+   is running on the SDK's 120 BPM fallback.
 5. Background = Transparent on a layer above another: only the marks (and the
    label halo) should show. Fill = Invert on a busy clip.
 6. Try 2048×768 and an LED-wall composition: Line Width 2 / Font Size 2 should

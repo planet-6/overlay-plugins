@@ -50,6 +50,25 @@ static int checks   = 0;
 		}                                                                                              \
 	} while( 0 )
 
+// Kar plugin pošlje v log gostitelja: test preveri, da so enkratna opozorila
+// (npr. BPM) res zapisana.
+static std::vector< std::string >& Logs()
+{
+	static std::vector< std::string > lines;
+	return lines;
+}
+static void CaptureLog( char* line )
+{
+	Logs().push_back( line );
+}
+static bool Logged( const char* needle )
+{
+	for( const std::string& line : Logs() )
+		if( line.find( needle ) != std::string::npos )
+			return true;
+	return false;
+}
+
 // ---------------------------------------------------------------------------
 // 1. FilmMath
 // ---------------------------------------------------------------------------
@@ -854,6 +873,31 @@ static void TestPlugin()
 	CHECK( !h.glError );
 }
 
+// BPM ne sme tiho ostati na privzetih 120: plugin enkrat zapiše, če Beats teče
+// brez SetBeatInfo, in enkrat, ko prava vrednost pride.
+static void TestBpmLog()
+{
+	Harness h;
+	if( !h.Init( 512, 256 ) )
+	{
+		std::printf( "FAIL could not init the plugin (BPM log)\n" );
+		++failures;
+		return;
+	}
+	Logs().clear();
+	const Picture still;
+	h.Frame( still, 1.0 / 60.0, false );
+	CHECK( !Logged( "has sent no BPM" ) );// Seconds: no reason to complain
+	h.Set( P_UNIT, 2.0f );
+	for( int i = 0; i < 130; ++i )
+		h.Frame( still, 1.0 / 60.0, false );
+	CHECK( Logged( "Unit is Beats but the host has sent no BPM" ) );
+	CHECK( !Logged( "from the host (used as" ) );
+	h.plugin.SetBeatInfo( 128.0f, 0.0f );
+	h.Frame( still, 1.0 / 60.0, false );
+	CHECK( Logged( "bpm 128.00 from the host (used as 128.0)" ) );
+}
+
 // ---------------------------------------------------------------------------
 // 3. 1080p: a look snapshot at real scale, and GPU time per frame
 // ---------------------------------------------------------------------------
@@ -929,11 +973,25 @@ static void TestPerformance( int width, int height, double budgetMs )
 		return;
 	}
 	const Picture look = LookPicture( width, height );
-	h.Frame( look, 1.0 / 60.0 );
+	CHECK( h.Frame( look, 1.0 / 60.0 ) );
+
+	// Kaj je profil zares naredil: zgornje meje časa same ne dokažejo, da je
+	// plugin sploh tekel. Kontrolna vsota izhoda (FNV-1a) je za primerjavo dveh
+	// gradenj z --perf: ista vsota = isto delo na istem zaporedju sličic.
+	struct Profile
+	{
+		double        fastest   = 0.0;// p20 of the non-zero frames, ms
+		size_t        nonZero   = 0;  // frames with a measured GPU time
+		size_t        differing = 0;  // output pixels that are not the input
+		std::uint64_t checksum  = 0;
+	};
+	int           processFailures = 0;
+	std::uint64_t allChecksums    = 1469598103934665603ull;
 
 	auto profile = [ & ]( const char* label ) {
 		for( int i = 0; i < 60; ++i )// warm-up: the GPU clocks up under load
-			h.Frame( look, 1.0 / 60.0, false, false );
+			if( !h.Frame( look, 1.0 / 60.0, false, false ) )
+				++processFailures;
 		h.Finish();
 		// Whole frame and stages in separate runs: GL_TIME_ELAPSED queries
 		// cannot nest.
@@ -942,7 +1000,8 @@ static void TestPerformance( int width, int height, double budgetMs )
 		for( int i = 0; i < 200; ++i )
 		{
 			h.gpuNs = 0.0;
-			h.Frame( look, 1.0 / 60.0, false, false );
+			if( !h.Frame( look, 1.0 / 60.0, false, false ) )
+				++processFailures;
 			total.push_back( h.gpuNs / 1e6 );
 		}
 		h.timing = false;
@@ -950,7 +1009,8 @@ static void TestPerformance( int width, int height, double budgetMs )
 		h.plugin.stageTimingEnabled = true;
 		for( int i = 0; i < 200; ++i )
 		{
-			h.Frame( look, 1.0 / 60.0, false, false );
+			if( !h.Frame( look, 1.0 / 60.0, false, false ) )
+				++processFailures;
 			double ms[ FilmPlugin::kTimedStages ] = {};
 			if( h.plugin.ReadStageTimesForTests( ms ) )
 				for( int k = 0; k < FilmPlugin::kTimedStages; ++k )
@@ -970,21 +1030,39 @@ static void TestPerformance( int width, int height, double budgetMs )
 			if( t > 0.0 )
 				nonZero.push_back( t );
 		std::sort( nonZero.begin(), nonZero.end() );
-		const double fastest = nonZero.empty() ? 0.0 : nonZero[ nonZero.size() / 5 ];
-		std::printf( "  %4dx%-4d %-14s total %.3f ms | highlights %.3f  down %.3f  up %.3f  output %.3f | p20 %.3f\n",
-		             width, height, label, tm, Median( stage[ 0 ] ), Median( stage[ 1 ] ), Median( stage[ 2 ] ), Median( stage[ 3 ] ), fastest );
-		return fastest;
+		Profile result;
+		result.fastest = nonZero.empty() ? 0.0 : nonZero[ nonZero.size() / 5 ];
+		result.nonZero = nonZero.size();
+
+		// One more frame, read back: the output against the input, and its checksum.
+		if( !h.Frame( look, 1.0 / 60.0, true, false ) )
+			++processFailures;
+		std::uint64_t sum = 1469598103934665603ull;
+		for( size_t i = 0; i < h.pixels.size(); ++i )
+		{
+			sum = ( sum ^ h.pixels[ i ] ) * 1099511628211ull;
+			if( i % 4 == 0 && h.pixels.size() == h.input.size() &&
+			    ( h.pixels[ i ] != h.input[ i ] || h.pixels[ i + 1 ] != h.input[ i + 1 ] || h.pixels[ i + 2 ] != h.input[ i + 2 ] ) )
+				++result.differing;
+		}
+		result.checksum = sum;
+		allChecksums    = ( allChecksums ^ sum ) * 1099511628211ull;
+
+		std::printf( "  %4dx%-4d %-14s total %.3f ms | highlights %.3f  down %.3f  up %.3f  output %.3f | p20 %.3f | %zu px differ, out %016llx\n",
+		             width, height, label, tm, Median( stage[ 0 ] ), Median( stage[ 1 ] ), Median( stage[ 2 ] ), Median( stage[ 3 ] ), result.fastest,
+		             result.differing, static_cast< unsigned long long >( result.checksum ) );
+		return result;
 	};
 
 	AllOff( h );
 	profile( "(warm-up)" );
-	const double off = profile( "all off" );
+	const Profile off = profile( "all off" );
 	Defaults( h );
-	const double defaults = profile( "defaults" );
+	const Profile defaults = profile( "defaults" );
 	MaxEverything( h );
-	const double maxed = profile( "maximum" );
+	const Profile maxed = profile( "maximum" );
 	h.Set( P_MIX, 0.0f );
-	const double mixZero = profile( "max, Mix 0" );
+	const Profile mixZero = profile( "max, Mix 0" );
 	AllOff( h );
 	h.Set( P_GRAIN, 30.0f );
 	profile( "grain only" );
@@ -998,12 +1076,19 @@ static void TestPerformance( int width, int height, double budgetMs )
 	h.Set( P_HALATION, 40.0f );
 	profile( "halation only" );
 
-	CHECK( off < 0.5 );
-	CHECK( defaults < budgetMs );
-	CHECK( maxed < budgetMs );
-	CHECK( mixZero < 0.5 );
-	CHECK( h.hostStateKept );
-	CHECK( !h.glError );
+	CHECK( off.fastest < 0.5 );
+	CHECK( defaults.fastest < budgetMs );
+	CHECK( maxed.fastest < budgetMs );
+	CHECK( mixZero.fastest < 0.5 );
+	// Spodnje meje: plugin je res tekel in res kaj naredil.
+	CHECK( processFailures == 0 );
+	CHECK( defaults.nonZero > 0 && defaults.fastest > 0.0 );
+	CHECK( maxed.nonZero > 0 && maxed.fastest > 0.0 );
+	CHECK( defaults.differing > 0 );
+	CHECK( maxed.differing > 0 );
+	CHECK( mixZero.differing == 0 );// Mix 0 is the input, bit-exact
+	std::printf( "  %4dx%-4d output checksum over all profiles: %016llx (compare A/B builds with --perf)\n",
+	             width, height, static_cast< unsigned long long >( allChecksums ) );
 	CHECK( h.hostStateKept );
 	CHECK( !h.glError );
 }
@@ -1011,11 +1096,15 @@ static void TestPerformance( int width, int height, double budgetMs )
 int main( int argc, char** argv )
 {
 	// --perf: only the timing section (used to compare builds side by side).
+	// Še vedno preveri, da je plugin tekel (Process, izhod ni vhod, Mix 0 je
+	// vhod) in izpiše kontrolno vsoto izhoda, da se vidi, ali A in B delata isto.
 	const bool perfOnly = argc > 1 && std::string( argv[ 1 ] ) == "--perf";
+	FFGLLog::SetLogCallback( CaptureLog );
 	if( !perfOnly )
 	{
 		TestMath();
 		TestPlugin();
+		TestBpmLog();
 		TestFullHd();
 	}
 	TestPerformance( 1920, 1080, 2.0 );

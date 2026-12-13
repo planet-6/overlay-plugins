@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,25 @@ static int checks   = 0;
 			++failures;                                                                           \
 		}                                                                                         \
 	} while( 0 )
+
+// Kar plugin pošlje v log gostitelja: test preveri, da so enkratna opozorila
+// (npr. BPM) res zapisana.
+static std::vector< std::string >& Logs()
+{
+	static std::vector< std::string > lines;
+	return lines;
+}
+static void CaptureLog( char* line )
+{
+	Logs().push_back( line );
+}
+static bool Logged( const char* needle )
+{
+	for( const std::string& line : Logs() )
+		if( line.find( needle ) != std::string::npos )
+			return true;
+	return false;
+}
 
 // ---------------------------------------------------------------------------
 // 1. DiffMath
@@ -483,17 +503,58 @@ static void TestPlugin()
 	h.plugin.DeInitGL();
 }
 
+// BPM ne sme tiho ostati na privzetih 120: plugin enkrat zapiše, če Beats teče
+// brez SetBeatInfo, in enkrat, ko prava vrednost pride.
+static void TestBpmLog()
+{
+	Harness h;
+	if( !h.Init() )
+	{
+		std::printf( "FAIL could not init the plugin (BPM log)\n" );
+		++failures;
+		return;
+	}
+	Logs().clear();
+	const Picture still = SquareAt( 20 );
+	h.Frame( still, 1.0 / 60.0 );
+	CHECK( !Logged( "has sent no BPM" ) );// Seconds: no reason to complain
+	h.Set( P_UNIT, 2.0f );
+	for( int i = 0; i < 130; ++i )
+		h.Frame( still, 1.0 / 60.0 );
+	CHECK( Logged( "Unit is Beats but the host has sent no BPM" ) );
+	CHECK( !Logged( "from the host (used as" ) );
+	h.plugin.SetBeatInfo( 128.0f, 0.0f );
+	h.Frame( still, 1.0 / 60.0 );
+	CHECK( Logged( "bpm 128.00 from the host (used as 128.0)" ) );
+	h.plugin.DeInitGL();
+}
+
 // GPU time of one ProcessOpenGL at a show resolution, measured with
 // GL_TIME_ELAPSED around each frame (median of many), on the GL context
-// TestPlugin left current. Not a pass/fail check: printed for CLAUDE.md.
+// TestPlugin left current. The time is not a pass/fail check (printed for
+// CLAUDE.md), but that the plugin really ran is: InitGL and every
+// ProcessOpenGL must succeed, and the output must differ from the input
+// (Mix 0: must equal it).
 static void Bench( int width, int height, float softness, const char* label, float mix = 100.0f )
 {
 	const int hw = width + 64, hh = height + 64;// padded like Arena's
 	GLuint    input = 0, out = 0, fbo = 0, query = 0;
+	// Mirna barvna slika: na črnem vhodu bi bil črn izhod enak vhodu in
+	// primerjava spodaj ne bi ničesar dokazala.
+	std::vector< std::uint8_t > inPx( static_cast< size_t >( hw ) * hh * 4, 0 );
+	for( int y = 0; y < height; ++y )
+		for( int x = 0; x < width; ++x )
+		{
+			std::uint8_t* p = &inPx[ ( static_cast< size_t >( y ) * hw + x ) * 4 ];
+			p[ 0 ] = static_cast< std::uint8_t >( 40 + 200 * x / width );
+			p[ 1 ] = static_cast< std::uint8_t >( 40 + 200 * y / height );
+			p[ 2 ] = 128;
+			p[ 3 ] = 255;
+		}
 	glGenTextures( 1, &input );
 	glBindTexture( GL_TEXTURE_2D, input );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
-	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, hw, hh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, hw, hh, 0, GL_RGBA, GL_UNSIGNED_BYTE, inPx.data() );
 	glGenTextures( 1, &out );
 	glBindTexture( GL_TEXTURE_2D, out );
 	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
@@ -508,7 +569,7 @@ static void Bench( int width, int height, float softness, const char* label, flo
 	double           now = 0.0;
 	plugin.SetClockForTests( [ & ] { return now; } );
 	FFGLViewportStruct vp = { 0, 0, static_cast< FFUInt32 >( width ), static_cast< FFUInt32 >( height ) };
-	plugin.InitGL( &vp );
+	CHECK( plugin.InitGL( &vp ) == FF_SUCCESS );
 	plugin.SetFloatParameter( 2, softness );
 	plugin.SetFloatParameter( 6, mix );
 
@@ -517,11 +578,13 @@ static void Bench( int width, int height, float softness, const char* label, flo
 	FFGLTextureStruct*  list = &tex;
 	ProcessOpenGLStruct gl   = { 1, &list, fbo };
 	std::vector< double > ms;
+	int                   processFailures = 0;
 	for( int i = 0; i < 300; ++i )
 	{
 		now += 1.0 / 60.0;
 		glBeginQuery( GL_TIME_ELAPSED, query );
-		plugin.ProcessOpenGL( &gl );
+		if( plugin.ProcessOpenGL( &gl ) != FF_SUCCESS )
+			++processFailures;
 		glEndQuery( GL_TIME_ELAPSED );
 		GLuint64 ns = 0;
 		glGetQueryObjectui64v( query, GL_QUERY_RESULT, &ns );
@@ -529,7 +592,27 @@ static void Bench( int width, int height, float softness, const char* label, flo
 			ms.push_back( ns / 1e6 );
 	}
 	std::sort( ms.begin(), ms.end() );
-	std::printf( "  GPU %-34s %4dx%-4d %.3f ms/frame (median)\n", label, width, height, ms[ ms.size() / 2 ] );
+	CHECK( processFailures == 0 );
+
+	// Izhod proti vhodu: dokaz, da je plugin res delal (Mix 0: da je kopija).
+	std::vector< std::uint8_t > outPx( static_cast< size_t >( width ) * height * 4 );
+	glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+	glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, outPx.data() );
+	glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+	size_t differing = 0;
+	for( int y = 0; y < height; ++y )
+		for( int x = 0; x < width; ++x )
+		{
+			const std::uint8_t* o = &outPx[ ( static_cast< size_t >( y ) * width + x ) * 4 ];
+			const std::uint8_t* p = &inPx[ ( static_cast< size_t >( y ) * hw + x ) * 4 ];
+			if( std::abs( o[ 0 ] - p[ 0 ] ) > 1 || std::abs( o[ 1 ] - p[ 1 ] ) > 1 || std::abs( o[ 2 ] - p[ 2 ] ) > 1 )
+				++differing;
+		}
+	if( mix > 0.0f )
+		CHECK( differing > 0 );
+	else
+		CHECK( differing == 0 );
+	std::printf( "  GPU %-34s %4dx%-4d %.3f ms/frame (median), %zu px differ from the input\n", label, width, height, ms[ ms.size() / 2 ], differing );
 
 	plugin.DeInitGL();
 	glDeleteQueries( 1, &query );
@@ -540,8 +623,10 @@ static void Bench( int width, int height, float softness, const char* label, flo
 
 int main()
 {
+	FFGLLog::SetLogCallback( CaptureLog );
 	TestMath();
 	TestPlugin();
+	TestBpmLog();
 	Bench( 1920, 1080, 1.0f, "defaults (Softness 1)" );
 	Bench( 2048, 768, 1.0f, "defaults (Softness 1)" );
 	Bench( 1920, 1080, 0.0f, "Softness 0" );

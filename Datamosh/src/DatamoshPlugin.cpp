@@ -149,6 +149,15 @@ GLuint MakeFramebuffer( GLuint first, GLuint second = 0, GLuint third = 0 )
 		const GLenum targets[ 3 ] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
 		glDrawBuffers( third != 0 ? 3 : 2, targets );
 	}
+	// Enkraten pregled ob (re)alokaciji, nikoli na sličico: nepopoln FBO bi
+	// sicer tiho risal nikamor.
+	const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
+	if( status != GL_FRAMEBUFFER_COMPLETE )
+	{
+		char buf[ 128 ];
+		std::snprintf( buf, sizeof( buf ), "Datamosh: WARNING framebuffer incomplete after allocation (status 0x%04x)", static_cast< unsigned >( status ) );
+		FFGLLog::LogToHost( buf );
+	}
 	glBindFramebuffer( GL_FRAMEBUFFER, static_cast< GLuint >( previous ) );
 	return framebuffer;
 }
@@ -303,6 +312,41 @@ DatamoshPlugin::~DatamoshPlugin()
 	char buf[ 96 ];
 	std::snprintf( buf, sizeof( buf ), "Datamosh: destroyed instance #%d", instanceId );
 	FFGLLog::LogToHost( buf );
+}
+
+// Toliko sličic z Unit = Beats brez SetBeatInfo, preden enkrat zapišemo, da
+// teče na privzetih 120 BPM (kdaj Arena pošlje beat info, še ni izmerjeno).
+static constexpr int kBpmMissingFrames = 120;
+
+void DatamoshPlugin::SetBeatInfo( float newBpm, float newBarPhase )
+{
+	CFFGLPlugin::SetBeatInfo( newBpm, newBarPhase );
+	beatInfoSeen.store( true, std::memory_order_relaxed );
+}
+
+// BPM brez SetBeatInfo je tiho SDK-jevih 120. Enkrat zapiše prvo vrednost od
+// gostitelja (in kaj iz nje naredi SanitizeBpm), in enkrat, če je Unit = Beats
+// po kBpmMissingFrames sličicah še vedno brez nje. Na sličico le par primerjav.
+void DatamoshPlugin::LogBpmOnce( bool beatsInUse )
+{
+	if( loggedBpmArrived )
+		return;
+	char buf[ 192 ];
+	if( beatInfoSeen.load( std::memory_order_relaxed ) )
+	{
+		loggedBpmArrived = true;
+		std::snprintf( buf, sizeof( buf ), "Datamosh: bpm %.2f from the host (used as %.1f)",
+		               static_cast< double >( bpm ), static_cast< double >( moshmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+		return;
+	}
+	if( beatsInUse && !loggedBpmMissing && ++beatsFramesWithoutBpm >= kBpmMissingFrames )
+	{
+		loggedBpmMissing = true;
+		std::snprintf( buf, sizeof( buf ), "Datamosh: WARNING Unit is Beats but the host has sent no BPM after %d frames -- using the %.0f BPM fallback",
+		               kBpmMissingFrames, static_cast< double >( moshmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+	}
 }
 
 void DatamoshPlugin::SetClockForTests( std::function< double() > clock )
@@ -562,6 +606,7 @@ FFResult DatamoshPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const double         now          = NowSeconds();
 	const moshmath::Unit unit         = moshmath::UnitFromIndex( unitIndex );
 	const float          safeBpm      = moshmath::SanitizeBpm( bpm );
+	LogBpmOnce( unit == moshmath::Unit::Beats );
 	if( moshmath::ShouldReset( lastSeconds, now ) )
 		needReset = true;
 	const double frameSeconds = moshmath::ClampFrameSeconds( lastSeconds, now );

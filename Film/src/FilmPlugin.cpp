@@ -216,6 +216,41 @@ FilmPlugin::~FilmPlugin()
 	FFGLLog::LogToHost( buf );
 }
 
+// Toliko sličic z Unit = Beats brez SetBeatInfo, preden enkrat zapišemo, da
+// teče na privzetih 120 BPM (kdaj Arena pošlje beat info, še ni izmerjeno).
+static constexpr int kBpmMissingFrames = 120;
+
+void FilmPlugin::SetBeatInfo( float newBpm, float newBarPhase )
+{
+	CFFGLPlugin::SetBeatInfo( newBpm, newBarPhase );
+	beatInfoSeen.store( true, std::memory_order_relaxed );
+}
+
+// BPM brez SetBeatInfo je tiho SDK-jevih 120. Enkrat zapiše prvo vrednost od
+// gostitelja (in kaj iz nje naredi SanitizeBpm), in enkrat, če je Unit = Beats
+// po kBpmMissingFrames sličicah še vedno brez nje. Na sličico le par primerjav.
+void FilmPlugin::LogBpmOnce( bool beatsInUse )
+{
+	if( loggedBpmArrived )
+		return;
+	char buf[ 192 ];
+	if( beatInfoSeen.load( std::memory_order_relaxed ) )
+	{
+		loggedBpmArrived = true;
+		std::snprintf( buf, sizeof( buf ), "Film: bpm %.2f from the host (used as %.1f)",
+		               static_cast< double >( bpm ), static_cast< double >( filmmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+		return;
+	}
+	if( beatsInUse && !loggedBpmMissing && ++beatsFramesWithoutBpm >= kBpmMissingFrames )
+	{
+		loggedBpmMissing = true;
+		std::snprintf( buf, sizeof( buf ), "Film: WARNING Unit is Beats but the host has sent no BPM after %d frames -- using the %.0f BPM fallback",
+		               kBpmMissingFrames, static_cast< double >( filmmath::SanitizeBpm( bpm ) ) );
+		FFGLLog::LogToHost( buf );
+	}
+}
+
 void FilmPlugin::SetClockForTests( std::function< double() > clock )
 {
 	testClock = std::move( clock );
@@ -479,6 +514,7 @@ FFResult FilmPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const double frameSeconds = filmmath::ClampFrameSeconds( lastSeconds, now );
 	lastSeconds               = now;
 	const double keep         = filmmath::DecayFactor( pTrails, filmmath::UnitFromIndex( pUnit ), frameSeconds, bpm );
+	LogBpmOnce( filmmath::UnitFromIndex( pUnit ) == filmmath::Unit::Beats );
 
 	// Mix 0 shows the input untouched, so nothing else needs to run: it is
 	// treated like every effect at 0 (Trails restart clean when Mix comes back).

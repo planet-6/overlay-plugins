@@ -1,6 +1,7 @@
 #pragma once
 #include <FFGLSDK.h>
 
+#include <atomic>
 #include <functional>
 #include <mutex>
 
@@ -37,6 +38,9 @@ public:
 	// Overridden purely to be failure-proof: FF_FAIL from any setter makes the
 	// SDK delete the instance before InitGL ever runs, with nothing logged.
 	FFResult SetTextParameter( unsigned int index, const char* value ) override;
+	// Le zato, da vemo, ali je gostitelj BPM sploh poslal: dokler ga ne, SDK
+	// drži privzetih 120 in Beats tiho teče po tem (enkratni log v LogBpmOnce).
+	void SetBeatInfo( float newBpm, float newBarPhase ) override;
 
 	// Test hooks: tools/test_datamosh.cpp drives time by hand (an interval or
 	// bloom test must not depend on how fast the machine renders) and reads the
@@ -160,4 +164,11 @@ private:
 	bool loggedProcessEntry = false;
 	bool loggedFirstRender  = false;
 	bool loggedPhaseLive    = false;
+
+	// BPM: enkrat, ko pride prvi SetBeatInfo, in enkrat, če Beats teče brez njega.
+	void                LogBpmOnce( bool beatsInUse );
+	std::atomic< bool > beatInfoSeen{ false };
+	bool                loggedBpmArrived      = false;
+	bool                loggedBpmMissing      = false;
+	int                 beatsFramesWithoutBpm = 0;
 };

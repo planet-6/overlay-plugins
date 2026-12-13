@@ -182,7 +182,7 @@ FBO bound with **blend left on** (must stay on), a 320×180 picture in a padded
 `SetClockForTests`. The per-block estimate is read back by the test
 (`InfoTextureForTests()`), never by the plugin.
 
-146 checks: a still 16-bit and half-float clip without an I-frame, and Bloom 100
+162 checks: a still 16-bit and half-float clip without an I-frame, and Bloom 100
 on a 60 / 30 / 25 / 15 fps clip; MoshMath (units, BPM, reset, Heal survival = 1/e at 24/60/144 fps,
 Bloom per-second invariance, Refresh at 30/60/144 fps / frames / beats, the
 bar-phase grid firing on the exact wrap frame, backwards jumps, unit switch);
@@ -202,7 +202,10 @@ a second; Bloom 95 keeps moving after the clip stops, Bloom 0 does not;
 clean input exactly on time (frame 15 at 0.25 s); **Mix 0 bit-exact**, back
 to 100 clean, Mix 50 half way; Smooth carries the object; 8/32/64 px blocks
 recover the shift; no padding bleed; a gap and a resize restart clean; host
-FBO / viewport / blend kept; no GL errors.
+FBO / viewport / blend kept; no GL errors; the BPM log (captured through
+`FFGLLog::SetLogCallback`): with Unit = Beats and no `SetBeatInfo`, one
+warning after 120 frames that the 120 BPM fallback is in use, and the first
+`SetBeatInfo` logged once with the value used.
 
 PNG snapshots in `build/tests/`: `0_clip` (scene A), `1_cut_kept`,
 `2_object_drags_old_picture`, `3_iframe_clean`, `4_smooth`, `5_seq_*` (I-frame
@@ -219,6 +222,9 @@ baseline (Mix 0 = one copy pass) interleaved in the same run because the GPU
 is shared. Per-pass timers are compiled in only with `-DDATAMOSH_PROFILE`
 (`run_tests.sh` sets it); the Release bundle has no `glFinish`,
 `glReadPixels`, `glGetTexImage`, query or mipmap symbols (checked with `nm -u`).
+The bench is also a check that the plugin ran: it fails the suite if `InitGL`
+or any `ProcessOpenGL` fails, or if a setup's output equals the input (Mix 0:
+if it differs from it).
 
 | | p10 | median |
 |---|---|---|
@@ -326,7 +332,11 @@ code here is original, GPL-3.0 like the repo):
    they drift against the beat display, `barPhase` is not what we assume
    (0..1 per 4-beat bar). The log says "Arena bar phase seen moving" once per
    instance when it arrives; without that line Refresh counts BPM time from
-   the last I-frame instead.
+   the last I-frame instead. "Datamosh: bpm N from the host (used as N)" is
+   logged once when the BPM first arrives; "WARNING Unit is Beats but the host
+   has sent no BPM" means Beats runs on the SDK's 120 BPM default. A
+   "WARNING framebuffer incomplete after allocation" line means a target is
+   unusable on this GPU.
 4. A **still clip** (a logo, a held frame): it must stay put, no crawling.
 5. Threshold and Heal on real footage: does intra kick in where new content
    appears (Threshold 0.05–0.12), do random blocks pop clean with Heal ~2 s?
