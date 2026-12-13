@@ -1000,23 +1000,54 @@ static void TestAllocationFailure()
 	CHECK( LogLinesContaining( "INACTIVE" ) == 1 );// enkrat, ne vsak okvir
 	CHECK( LogLinesContaining( "stays as deep as it is" ) == 0 );
 
-	// Alokacija spet deluje: sprememba Quality takoj poskusi znova.
+	// Quality se premika (drsnik, LFO): nova vrednost vsak okvir, alokacija se
+	// vedno ne uspe. Brez odloga bi vsak okvir poskusil in zapisal log.
+	int n = 20;
+	for( int i = 0; i < 60; ++i, ++n )
+	{
+		f.Set( P_QUALITY, 40.0f + static_cast< float >( i % 30 ) * 2.0f );
+		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, false );
+	}
+	CHECK( LogLinesContaining( "INACTIVE" ) <= 2 );// najvec en poskus vec, ne 60
+	const int afterDrag = LogLinesContaining( "INACTIVE" );
+	// Vrednost se umiri: tocno en poskus za to vrednost, potem mir.
+	f.Set( P_QUALITY, 66.0f );
+	for( int i = 0; i < 40; ++i, ++n )
+		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, i == 39 );
+	CHECK( LogLinesContaining( "INACTIVE" ) == afterDrag + 1 );
+	CHECK( f.plugin.HistoryCapacity() == 0 );
+	CHECK( f.pixels == NumberFrame( n - 1 ) );
+
+	// Alokacija spet deluje: sprememba Quality po odlogu poskusi znova.
 	f.plugin.failChunkAllocationsForTests = false;
 	f.Set( P_QUALITY, 50.0f );
-	for( int n = 20; n < 40; ++n )
+	for( int i = 0; i < 20; ++i, ++n )
 		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, false );
 	CHECK( !f.plugin.AllocationFailedForTests() );
 	CHECK( f.plugin.HistoryCapacity() == 13 );
+	int inactive = LogLinesContaining( "INACTIVE" );
 
 	// Delna globina: daljsi Delay ne dobi novega kosa, log pove, koliko ostane.
 	f.plugin.failChunkAllocationsForTests = true;
 	f.Set( P_DELAY, 16.0f );
-	for( int n = 40; n < 50; ++n )
+	for( int i = 0; i < 10; ++i, ++n )
 		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, false );
 	CHECK( f.plugin.AllocationFailedForTests() );
 	CHECK( f.plugin.HistoryCapacity() == 13 );
 	CHECK( LogLinesContaining( "stays at 13 frame(s)" ) == 1 );
-	CHECK( LogLinesContaining( "INACTIVE" ) == 1 );
+	CHECK( LogLinesContaining( "INACTIVE" ) == inactive );
+
+	// ReplaceStorage: kosi so, Quality se spremeni, po odlogu nobena nova
+	// alokacija ne uspe: globina 0, zapah, tocno en INACTIVE, izhod = vhod.
+	f.Set( P_DELAY, 12.0f );
+	f.Set( P_QUALITY, 80.0f );
+	for( int i = 0; i < 30; ++i, ++n )// 0.5 s: cez odlog 0.25 s
+		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, i == 29 );
+	CHECK( f.plugin.AllocationFailedForTests() );
+	CHECK( f.plugin.HistoryCapacity() == 0 );
+	CHECK( f.plugin.HistoryChunks() == 0 );
+	CHECK( LogLinesContaining( "INACTIVE" ) == inactive + 1 );
+	CHECK( f.pixels == NumberFrame( n - 1 ) );
 
 	FFGLLog::SetLogCallback( nullptr );
 	CHECK( f.allOk );

@@ -152,7 +152,7 @@ FBO bound, the picture in a padded power-of-two texture with **yellow
 padding**, **non-default host state** (a program, a VAO, unit 1 active, a
 texture on unit 0, depth test `GL_GREATER` with writes off, blend
 `SRC_ALPHA, ONE`, front-face culling, a clear colour) that must come back
-exactly, and time driven through `SetClockForTests`. **280 checks**, all green:
+exactly, and time driven through `SetClockForTests`. **282 checks**, all green:
 
 - Every uniform location cached at InitGL is valid (not -1, all 40).
 - PointMath: grid counts, cell centres, FOV/focal, the camera (depth doubles
@@ -189,8 +189,8 @@ exactly, and time driven through `SetClockForTests`. **280 checks**, all green:
 - Mix 0 is the premultiplied input bit for bit, with a varying alpha.
 - Host state restored after every frame, no GL errors.
 - Timing (also in `tools/bench.sh`): InitGL, every timed `ProcessOpenGL`
-  returns `FF_SUCCESS`, and the default output differs from the input at each
-  size, so a failing or bypassed path cannot pass as a fast one.
+  returns `FF_SUCCESS`, and the default output differs from the input and has
+  over 1 % lit pixels (a cleared black frame fails) at each size, so a failing or bypassed path cannot pass as a fast one.
 
 PNG snapshots of the non-symmetric "face" picture land in `build/tests/`:
 `s0_input_mix0.png` (the input), `s1_default_phase0..3.png` (the defaults at

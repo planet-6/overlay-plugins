@@ -145,6 +145,12 @@ void Bench( int w, int h )
 			same = std::equal( out.begin() + static_cast< size_t >( y ) * w * 4, out.begin() + static_cast< size_t >( y + 1 ) * w * 4,
 			                   px.begin() + static_cast< size_t >( y ) * hw * 4 );
 		Check( !same, "default output equals the input", w, h );
+		// Delez pikslov nad 32/255: le pobrisan crn FBO bi imel 0.
+		size_t lit = 0;
+		for( size_t i = 0; i < out.size(); i += 4 )
+			if( std::max( out[ i ], std::max( out[ i + 1 ], out[ i + 2 ] ) ) > 32 )
+				++lit;
+		Check( lit > out.size() / 4 / 100, "default output has under 1 % lit pixels (only cleared?)", w, h );
 	}
 	plugin.SetFloatParameter( 0, 240.0f );
 	run( "240 lines" );

@@ -570,14 +570,28 @@ void SlitScanPlugin::UpdateStorage( double now, int width, int height, int neede
 		}
 		return;
 	}
+	if( chunkTextures.empty() && allocationFailed && ( w != storageWidth || h != storageHeight ) )
+	{
+		// Brez zgodovine ni kaj preseliti, a nova Quality vseeno ponovno
+		// poskusi alokacijo, ki je prej spodletela (sicer bi efekt ostal
+		// neaktiven do spremembe velikosti vhoda). Z istim odlogom kot zgoraj:
+		// premikanje drsnika ali LFO da skoraj vsak okvir nov w, in vsak
+		// poskus bi poklical glTexImage3D in zapisal log. Zapah se sprosti
+		// sele, ko vrednost miruje kResizeSettleSeconds, torej najvec en
+		// poskus na umirjeno vrednost.
+		if( resizePendingSince < 0.0 || w != pendingWidth || h != pendingHeight )
+		{
+			resizePendingSince = now;
+			pendingWidth       = w;
+			pendingHeight      = h;
+		}
+		if( now - resizePendingSince < kResizeSettleSeconds )
+			return;
+		allocationFailed = false;
+	}
 	resizePendingSince = -1.0;
 	if( chunkTextures.empty() )
 	{
-		// Brez zgodovine ni kaj preseliti: nova Quality takoj ponovno poskusi
-		// alokacijo, ki je prej spodletela (sicer bi efekt ostal neaktiven
-		// do spremembe velikosti vhoda).
-		if( allocationFailed && ( w != storageWidth || h != storageHeight ) )
-			allocationFailed = false;
 		storageWidth  = w;
 		storageHeight = h;
 	}

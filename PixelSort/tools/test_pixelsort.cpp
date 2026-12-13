@@ -1397,13 +1397,14 @@ static void TestSpeed()
 			const char* name;
 			Settings    settings;
 			bool        worst;
+			bool        isDefault = false;// privzete nastavitve: preveri, da izhod ni vhod
 		};
 		const Settings  d;
 		std::vector< Case > cases;
 		Settings        t = d;
 		t.mix             = 0.0f;
 		cases.push_back( { "Mix 0 (one copy pass: the floor)", t, false } );
-		cases.push_back( { "Sort, defaults (Length 256)", d, false } );
+		cases.push_back( { "Sort, defaults (Length 256)", d, false, true } );
 		t        = d;
 		t.length = 8.0f;
 		cases.push_back( { "Sort, Length 8", t, false } );
@@ -1435,15 +1436,14 @@ static void TestSpeed()
 		cases.push_back( { "Progressive, 32 phases, all one band", t, true } );
 
 		std::printf( "  %dx%d -- GPU ms per frame, GL_TIME_ELAPSED median (10th percentile) of 80:\n", size.w, size.h );
-		for( size_t ci = 0; ci < cases.size(); ++ci )
+		for( const Case& c : cases )
 		{
-			const Case& c = cases[ ci ];
 			b.Apply( c.settings );
 			b.Upload( c.worst ? bright : land );
 			double       p10 = 0.0;
 			const double med = b.GpuMs( 80, &p10 );
 			bool         ok  = b.gpuMsOk;
-			if( ci == 1 )// privzete nastavitve: izmerjena je bila prava pot, ne kopija vhoda
+			if( c.isDefault )// izmerjena je bila prava pot, ne kopija vhoda
 			{
 				b.ReadBack();
 				CHECK( !b.OutputEqualsInput() );

@@ -133,7 +133,7 @@ FBO bound, the picture in a padded power-of-two texture with **yellow padding**
 (anything read past MaxUV shows), and **non-default host state** (a program, a
 VAO, unit 1 active, a texture on unit 0, depth test `GL_GREATER` with writes
 off, blend `SRC_ALPHA, ONE`, a clear colour) that must come back exactly.
-253 checks: every uniform location cached at InitGL is valid (not -1, all
+256 checks: every uniform location cached at InitGL is valid (not -1, all
 37), LineMath (counts, HSB, the camera), flat lines on black at the
 exact rows for 8/20/37 Lines and edge to edge, a white square lifting its
 lines by Height, hidden vs shown lines behind a ridge, Invert, transparent
@@ -143,7 +143,8 @@ Transparent), the three backgrounds, Glow, Smoothing, Tilt / Rotate /
 Zoom against the CPU camera, Lines changing every frame, Mix 0 bit-exact, host
 state, no GL errors, plus the per-pass timing table above. The timing section
 checks InitGL, every timed `ProcessOpenGL` (`FF_SUCCESS`) and that the default
-output differs from the input at each size; `tools/bench.sh` does the same and
+output differs from the input and has over 1 % lit pixels (a cleared black
+frame fails) at each size; `tools/bench.sh` does the same and
 exits non-zero on any failure, so a broken path cannot print a fast time. PNG snapshots of a non-symmetric "face" picture (`s*.png`)
 and of the numeric cases (`t*.png`) land in `build/tests/`.
 

@@ -1357,6 +1357,17 @@ static void Snapshots()
 //    the GPU (Arena, other tests) lands on all of them alike. The baseline is
 //    Mix 0, which is exactly one full-frame copy pass.
 // ---------------------------------------------------------------------------
+// Delez pikslov, kjer je kateri koli od R, G, B nad 32/255: izhod, ki je le
+// pobrisan na crno, ima 0, zato "izhod ni vhod" sam ni dovolj.
+static double LitFraction( const std::vector< std::uint8_t >& rgba )
+{
+	size_t lit = 0;
+	for( size_t i = 0; i + 3 < rgba.size(); i += 4 )
+		if( std::max( rgba[ i ], std::max( rgba[ i + 1 ], rgba[ i + 2 ] ) ) > 32 )
+			++lit;
+	return rgba.empty() ? 0.0 : static_cast< double >( lit ) / static_cast< double >( rgba.size() / 4 );
+}
+
 static void TimingAt( int w, int hgt )
 {
 	Harness    h( w, hgt );
@@ -1394,7 +1405,8 @@ static void TimingAt( int w, int hgt )
 	// Vsak ProcessOpenGL mora uspeti (cas neuspelega klica ni cas efekta), in
 	// privzete nastavitve (configs[ 1 ]) morajo dati izhod, ki ni vhod.
 	bool ok           = true;
-	bool defaultsSeen = false, defaultsChanged = false;
+	bool   defaultsSeen = false, defaultsChanged = false;
+	double defaultsLit  = 0.0;
 	for( int round = 0; round < rounds; ++round )
 		for( Config& c : configs )
 		{
@@ -1423,6 +1435,7 @@ static void TimingAt( int w, int hgt )
 				glReadPixels( 0, 0, w, hgt, GL_RGBA, GL_UNSIGNED_BYTE, out.data() );
 				defaultsSeen    = true;
 				defaultsChanged = out != h.uploaded;
+				defaultsLit     = LitFraction( out );
 			}
 			c.wall.push_back( std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - t0 ).count() / frames );
 			for( int i = 0; i < frames; ++i )
@@ -1435,6 +1448,9 @@ static void TimingAt( int w, int hgt )
 	glDeleteQueries( frames, queries.data() );
 	CHECK( ok );
 	CHECK( defaultsSeen && defaultsChanged );
+	// in tocke so res narisane (ne le pobrisan FBO)
+	std::printf( "  %dx%d defaults: %.1f %% of the pixels lit\n", w, hgt, defaultsLit * 100.0 );
+	CHECK( defaultsLit > 0.01 );
 
 	auto pct = []( std::vector< double > v, double q ) {
 		std::sort( v.begin(), v.end() );

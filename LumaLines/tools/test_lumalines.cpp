@@ -878,6 +878,17 @@ static void Snapshots()
 // 4. GPU time (GL_TIME_ELAPSED medians), per pass and total, and the CPU time
 //    of the ProcessOpenGL call itself (what the host's render thread pays).
 // ---------------------------------------------------------------------------
+// Delez pikslov, kjer je kateri koli od R, G, B nad 32/255: izhod, ki je le
+// pobrisan na crno, ima 0, zato "izhod ni vhod" sam ni dovolj.
+static double LitFraction( const std::vector< std::uint8_t >& rgba )
+{
+	size_t lit = 0;
+	for( size_t i = 0; i + 3 < rgba.size(); i += 4 )
+		if( std::max( rgba[ i ], std::max( rgba[ i + 1 ], rgba[ i + 2 ] ) ) > 32 )
+			++lit;
+	return rgba.empty() ? 0.0 : static_cast< double >( lit ) / static_cast< double >( rgba.size() / 4 );
+}
+
 static double Median( std::vector< double > v )
 {
 	std::sort( v.begin(), v.end() );
@@ -946,6 +957,10 @@ static void TimingAt( int w, int hgt )
 		glBindFramebuffer( GL_FRAMEBUFFER, h.hostFbo );
 		glReadPixels( 0, 0, w, hgt, GL_RGBA, GL_UNSIGNED_BYTE, out.data() );
 		CHECK( out != h.uploaded );
+		// in na crnem ozadju so res narisane crte (ne le pobrisan FBO)
+		const double lit = LitFraction( out );
+		std::printf( "  defaults: %.1f %% of the pixels lit\n", lit * 100.0 );
+		CHECK( lit > 0.01 );
 	}
 	h.Set( P_LINES, 240.0f );
 	measure( "240 lines" );
