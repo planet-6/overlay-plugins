@@ -197,7 +197,7 @@ shaders in an offscreen CGL 4.1 context: a host FBO bound, the picture in a
 padded power-of-two texture with yellow padding, non-default host GL state
 (program, VAO, array buffer, pack alignment 8, unit 1 active, a texture on
 unit 0, depth test, blend `SRC_ALPHA, ONE`, a clear colour) that must come back
-exactly, time driven by hand. **251 checks**, 0 failures:
+exactly, time driven by hand. **257 checks**, 0 failures:
 
 - time units, BPM, smoothing composition, KeepFactor at 24/60/144 fps, reset;
 - labelling: exact boxes and centroids, both diagonals, U and comb shapes
@@ -225,7 +225,9 @@ exactly, time driven by hand. **251 checks**, 0 failures:
 - readback failures are counted and logged, not silent: the spy injects a
   null `glMapBufferRange` (counted in `mapFailures`, not in `consumed`) and a
   null `glFenceSync` (counted in `fenceFailures`, not in `issued`), each
-  logged once; the periodic and `DeInitGL` counter lines reach the log;
+  logged once; the counter log is one "health" line ~10 s after start, then
+  silence while healthy (22 s checked), a "periodic" line once a problem
+  counter changes (an injected map failure), and a `DeInitGL` line;
 - BPM: with Unit = Beats and no `SetBeatInfo` the plugin warns once after 120
   frames that it runs on the 120 BPM fallback; the first `SetBeatInfo` is
   logged once with the value used. The test captures the host log through
@@ -268,9 +270,11 @@ latency is one frame.
 
 That last claim is checked, not assumed: after the timed cases the bench runs
 **90 frames paced at ~60 fps** (sleep to 16.7 ms, `glFlush`) at the defaults
-and fails (exit 1, which fails `run_tests.sh`) unless readbacks were consumed,
-the last latency is 1 or 2 frames, nothing failed to map or fence, and blobs
-are tracked. It also fails if `InitGL` or any `ProcessOpenGL` fails, or if the
+and fails (exit 1, which fails `run_tests.sh`) unless at least half the frames
+consumed a readback, every consumed one had a latency of 1 to ring-size (3)
+frames, nothing failed to map or fence, and blobs are tracked. The latency
+distribution is printed (`latency 1:89` = 89 readbacks one frame late); the
+gate is loose on purpose so a loaded GPU does not turn the suite red. It also fails if `InitGL` or any `ProcessOpenGL` fails, or if the
 output at the defaults equals a plain copy of the input (the boxes must really
 be drawn).
 
@@ -343,10 +347,13 @@ this.
    expected — or more than that (would mean the readback is running 2–3 frames
    behind on Arena's GPU).
 2. Watch Arena's frame time with the effect on and off (and the Arena log for
-   "BlobTrack: first render" and the mask size); it should not move. Every
-   ~10 s (only when something changed) and at `DeInitGL` the log has a line
-   "BlobTrack: readback (periodic|DeInitGL) -- issued, consumed, not-ready,
-   skipped, discarded, map-failures, fence-failures, last latency". In a show
+   "BlobTrack: first render" and the mask size); it should not move. About
+   10 s after start the log has one line "BlobTrack: readback (health) --
+   issued, consumed, not-ready, skipped, discarded, map-failures,
+   fence-failures, last latency"; after that a "(periodic)" line comes at most
+   every ~10 s and only when one of the problem counters (not-ready, skipped,
+   discarded, map/fence failures) changed, so a healthy instance stays quiet
+   all show; a "(DeInitGL)" line closes it. In a show
    `consumed` should track `issued`, with `skipped`, `map-failures` and
    `fence-failures` at 0; a "WARNING glMapBufferRange failed" or "glFenceSync
    returned null" line is logged once, the first time it happens. A

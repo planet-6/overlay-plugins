@@ -26,7 +26,7 @@ were learned there the hard way.
 | `LumaPoints/` | P6 Overlay Point | `P6LP` | 280 | ~0.5 ms; Density 480 ~0.9 |
 | `Datamosh/` | P6 Overlay Mosh | `P6DM` | 162 | ~1.3 ms, about a third less on still or black content; ~50 MB VRAM |
 | `PixelSort/` | P6 Overlay Sort | `P6PS` | 305 | 1.1–1.5 ms (exact sort), about 40 % less on mostly black content; free angles were ~2.5–3, now about 25 % less |
-| `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 251 | ~0.3 ms GPU + ~0.2 ms CPU (async readback) |
+| `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 257 | ~0.3 ms GPU + ~0.2 ms CPU (async readback) |
 
 Display names were "P6 …", then "Planet 6 …", and became "P6 Overlay …" on
 2026-12-02 at the user's request. The prefix leaves 5 of FFGL's 16 characters,

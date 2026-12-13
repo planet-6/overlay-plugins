@@ -396,7 +396,7 @@ BlobTrackPlugin::~BlobTrackPlugin()
 void BlobTrackPlugin::SetBeatInfo( float newBpm, float newBarPhase )
 {
 	CFFGLPlugin::SetBeatInfo( newBpm, newBarPhase );
-	beatInfoSeen.store( true, std::memory_order_relaxed );
+	beatInfoSeen.store( true, std::memory_order_release );
 }
 
 // BPM brez SetBeatInfo je tiho SDK-jevih 120. Enkrat zapiše prvo vrednost od
@@ -407,7 +407,7 @@ void BlobTrackPlugin::LogBpmOnce( bool beatsInUse )
 	if( loggedBpmArrived )
 		return;
 	char buf[ 192 ];
-	if( beatInfoSeen.load( std::memory_order_relaxed ) )
+	if( beatInfoSeen.load( std::memory_order_acquire ) )
 	{
 		loggedBpmArrived = true;
 		std::snprintf( buf, sizeof( buf ), "BlobTrack: bpm %.2f from the host (used as %.1f)",
@@ -829,16 +829,25 @@ FFResult BlobTrackPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const double         elapsed      = blobmath::ElapsedUnits( unit, frameSeconds, bpm );
 	LogBpmOnce( unit == blobmath::Unit::Beats );
 
-	// Števci readbacka vsakih ~kStatsLogSeconds, le če se je kaj zgodilo.
+	// Števci readbacka: enkrat ~kStatsLogSeconds po začetku kot zdravstvena
+	// vrstica, potem vsakih ~kStatsLogSeconds le, če so se problematični števci
+	// spremenili (issued in consumed rasteta vsako sličico in ne štejeta).
 	if( statsLoggedSeconds < 0.0 || now < statsLoggedSeconds )
 		statsLoggedSeconds = now;
 	else if( now - statsLoggedSeconds >= kStatsLogSeconds )
 	{
 		statsLoggedSeconds = now;
-		const long long activity = static_cast< long long >( stats.issued ) + stats.skipped + stats.fenceFailures;
-		if( activity != statsLoggedActivity )
+		const long long problems = static_cast< long long >( stats.notReady ) + stats.skipped + stats.discarded +
+		                           stats.mapFailures + stats.fenceFailures;
+		if( !loggedStatsHealth )
 		{
-			statsLoggedActivity = activity;
+			loggedStatsHealth   = true;
+			statsLoggedProblems = problems;
+			LogReadbackStats( "health" );
+		}
+		else if( problems != statsLoggedProblems )
+		{
+			statsLoggedProblems = problems;
 			LogReadbackStats( "periodic" );
 		}
 	}

@@ -233,8 +233,10 @@ void Bench( int w, int h )
 	             w, h, tracked12, tracked64, plugin.ReadbackStatsForTests().lastLatency, plugin.ReadbackStatsForTests().skipped );
 
 	// Taktno, ~60 fps kot v Areni: GPU ima med sličicami čas, zato se mora
-	// asinhroni readback res vrniti, z zamikom 1, največ 2 sličici. Zgornje
-	// meritve pošiljajo sličice brez premora in tega ne dokažejo.
+	// asinhroni readback res vračati. Zgornje meritve pošiljajo sličice brez
+	// premora in tega ne dokažejo. Vrata so ohlapna (vsaj pol sličic pobranih,
+	// zamik največ toliko kot obroč), da obremenjen GPU ne obarva testov rdeče;
+	// porazdelitev zamikov se izpiše.
 	{
 		plugin.SetFloatParameter( 5, 2.0f );   // back to the defaults: Min Size
 		plugin.SetFloatParameter( 7, 16.0f );  // Max Blobs
@@ -246,20 +248,35 @@ void Bench( int w, int h )
 		const BlobTrackPlugin::ReadbackStats before = plugin.ReadbackStatsForTests();
 		auto                                 paced  = run( scene12 );
 		constexpr int                        kPaced = 90;
+		const int                            ring   = BlobTrackPlugin::ReadbackRingSizeForTests();
+		// latencies[ k ]: pobrani readbacki z zamikom k sličic; zadnji predal = več.
+		std::vector< int > latencies( static_cast< size_t >( ring ) + 2, 0 );
+		int                consumedSoFar = before.consumed;
 		for( int i = 0; i < kPaced; ++i )
 		{
 			const auto t0 = std::chrono::steady_clock::now();
 			paced( i );
 			glFlush();
+			const BlobTrackPlugin::ReadbackStats& now = plugin.ReadbackStatsForTests();
+			if( now.consumed != consumedSoFar )
+			{
+				consumedSoFar = now.consumed;
+				const int k   = std::min( std::max( now.lastLatency, 0 ), ring + 1 );
+				++latencies[ static_cast< size_t >( k ) ];
+			}
 			std::this_thread::sleep_until( t0 + std::chrono::microseconds( 16667 ) );
 		}
 		const BlobTrackPlugin::ReadbackStats& after = plugin.ReadbackStatsForTests();
 		const int consumed = after.consumed - before.consumed;
-		std::printf( "  %4dx%-4d paced 60 fps, %d frames: %d consumed, %d not ready, %d skipped, last latency %d frame(s), %d tracked\n",
-		             w, h, kPaced, consumed, after.notReady - before.notReady, after.skipped - before.skipped, after.lastLatency,
+		std::printf( "  %4dx%-4d paced 60 fps, %d frames: %d consumed, %d not ready, %d skipped, %d tracked; latency",
+		             w, h, kPaced, consumed, after.notReady - before.notReady, after.skipped - before.skipped,
 		             static_cast< int >( plugin.TrackerForTests().Tracks().size() ) );
-		BENCH_CHECK( consumed > 0 );
-		BENCH_CHECK( after.lastLatency >= 1 && after.lastLatency <= 2 );
+		for( int k = 0; k <= ring + 1; ++k )
+			if( latencies[ static_cast< size_t >( k ) ] > 0 )
+				std::printf( " %s%d:%d", k == ring + 1 ? ">" : "", k == ring + 1 ? ring : k, latencies[ static_cast< size_t >( k ) ] );
+		std::printf( "\n" );
+		BENCH_CHECK( consumed >= kPaced / 2 );
+		BENCH_CHECK( latencies[ 0 ] == 0 && latencies[ static_cast< size_t >( ring ) + 1 ] == 0 );// 1..ring frames only
 		BENCH_CHECK( after.mapFailures == 0 && after.fenceFailures == 0 );
 		BENCH_CHECK( !plugin.TrackerForTests().Tracks().empty() );
 

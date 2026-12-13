@@ -1553,15 +1553,56 @@ static void TestPlugin()
 		h.Frame( two );
 		CHECK( st.issued == issuedBefore + 1 );
 
-		// The counters reach the log every ~10 s.
+		// The failures changed the problem counters, so the next ~10 s check
+		// logs them (as the health line if this instance has not had one yet).
 		Logs().clear();
 		h.Frame( two, 11.0 );
-		CHECK( Logged( "readback (periodic)" ) );
+		CHECK( Logged( "readback (periodic)" ) || Logged( "readback (health)" ) );
 		CHECK( GlSpy().failNextMaps == 0 && GlSpy().failNextFences == 0 );
 	}
 
 	CHECK( h.hostStateKept );
 	CHECK( !h.glError );
+	h.Release();
+	CHECK( Logged( "readback (DeInitGL)" ) );
+}
+
+// Log števcev readbacka: ena zdravstvena vrstica ~10 s po začetku, potem tišina,
+// dokler je vse zdravo (issued/consumed rasteta vsako sličico in ne štejeta),
+// nova vrstica šele, ko se problematičen števec spremeni; in vrstica ob DeInitGL.
+static void TestReadbackLog()
+{
+	Harness h( 320, 180 );
+	if( !h.Init() )
+	{
+		std::printf( "FAIL could not init the plugin (readback log)\n" );
+		++failures;
+		return;
+	}
+	Logs().clear();
+	Picture two( h.W, h.H );
+	two.Rect( 40, 40, 40, 40, kWhite );
+	two.Rect( 200, 90, 50, 40, kWhite );
+	const double dt = 0.25;// below the 0.5 s gap: no reset, no discards
+	for( int i = 0; i < 38; ++i )// 9.5 s
+		h.Frame( two, dt );
+	CHECK( !Logged( "BlobTrack: readback (" ) );
+	for( int i = 0; i < 4; ++i )// past 10 s
+		h.Frame( two, dt );
+	CHECK( Logged( "readback (health)" ) );
+
+	Logs().clear();
+	for( int i = 0; i < 88; ++i )// 22 s of healthy frames
+		h.Frame( two, dt );
+	CHECK( !Logged( "BlobTrack: readback (" ) );
+
+	GlSpy().failNextMaps = 1;
+	for( int i = 0; i < 44; ++i )// 11 s: the failure shows up in the next line
+		h.Frame( two, dt );
+	CHECK( Logged( "readback (periodic)" ) );
+	CHECK( h.plugin.ReadbackStatsForTests().mapFailures == 1 );
+
+	Logs().clear();
 	h.Release();
 	CHECK( Logged( "readback (DeInitGL)" ) );
 }
@@ -1676,6 +1717,7 @@ int main()
 	TestTracker();
 	TestOverlay();
 	TestPlugin();
+	TestReadbackLog();
 	TestBpmLog();
 	Snapshots();
 	std::printf( "BlobTrack tests: %d checks, %d failure(s)\n", checks, failures );

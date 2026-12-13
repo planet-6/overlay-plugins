@@ -188,7 +188,7 @@ static constexpr int kBpmMissingFrames = 120;
 void DifferencePlugin::SetBeatInfo( float newBpm, float newBarPhase )
 {
 	CFFGLPlugin::SetBeatInfo( newBpm, newBarPhase );
-	beatInfoSeen.store( true, std::memory_order_relaxed );
+	beatInfoSeen.store( true, std::memory_order_release );
 }
 
 // BPM brez SetBeatInfo je tiho SDK-jevih 120. Enkrat zapiše prvo vrednost od
@@ -199,7 +199,7 @@ void DifferencePlugin::LogBpmOnce( bool beatsInUse )
 	if( loggedBpmArrived )
 		return;
 	char buf[ 192 ];
-	if( beatInfoSeen.load( std::memory_order_relaxed ) )
+	if( beatInfoSeen.load( std::memory_order_acquire ) )
 	{
 		loggedBpmArrived = true;
 		std::snprintf( buf, sizeof( buf ), "Difference: bpm %.2f from the host (used as %.1f)",

@@ -67,6 +67,7 @@ public:
 	const ReadbackStats& ReadbackStatsForTests() const { return stats; }
 	int AnalysisWidth() const { return maskWidth; }
 	int AnalysisHeight() const { return maskHeight; }
+	static constexpr int ReadbackRingSizeForTests() { return kRingSize; }
 
 private:
 	void   AddRangedParam( unsigned int index, const char* name, float defaultValue, float lo, float hi );
@@ -128,10 +129,12 @@ private:
 	Slot          ring[ kRingSize ];
 	std::uint64_t frameCounter = 0;
 	ReadbackStats stats;
-	// Periodični log števcev (~10 s, le ob spremembi): čas zadnjega in vsota
-	// števcev takrat, da miren ali obšit efekt ne piše v log.
+	// Log števcev: enkrat ~10 s po začetku ("health"), potem vsakih ~10 s le,
+	// če se je vsota problematičnih števcev (not-ready, skipped, discarded,
+	// map/fence failures) spremenila. Zdrav efekt tako ne piše v log vso predstavo.
 	double        statsLoggedSeconds  = -1.0;
-	long long     statsLoggedActivity = -1;
+	long long     statsLoggedProblems = 0;
+	bool          loggedStatsHealth   = false;
 
 	// Render-thread state. Setters never touch any of it: they only store the
 	// scalars below, so no mutex is needed (see CLAUDE.md, "Threads").
