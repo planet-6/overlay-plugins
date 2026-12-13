@@ -197,7 +197,7 @@ shaders in an offscreen CGL 4.1 context: a host FBO bound, the picture in a
 padded power-of-two texture with yellow padding, non-default host GL state
 (program, VAO, array buffer, pack alignment 8, unit 1 active, a texture on
 unit 0, depth test, blend `SRC_ALPHA, ONE`, a clear colour) that must come back
-exactly, time driven by hand. **302 checks**, 0 failures:
+exactly, time driven by hand. **303 checks**, 0 failures:
 
 - time units, BPM, smoothing composition, KeepFactor at 24/60/144 fps, reset;
 - labelling: exact boxes and centroids, both diagonals, U and comb shapes
