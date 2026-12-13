@@ -77,9 +77,11 @@ its brightness contours (swirls around bright shapes).
   the same rate: faster small octaves read as shimmer. Detail's strength is
   normalised (quadrature sum) so adding Detail adds texture, not distance.
 - **Analytic noise derivatives, not finite differences.** The first version
-  took a central difference of the potential (4 evaluations): 1.95–2.7 ms at
-  1080p. IQ's gradient-noise derivatives plus the chain rule through the
-  domain warp (`(I + W·Jq)ᵀ ∇f`) is one evaluation per octave: ~0.15 ms.
+  took a central difference of the potential (4 evaluations per octave).
+  IQ's gradient-noise derivatives plus the chain rule through the domain warp
+  (`(I + W·Jq)ᵀ ∇f`) is one evaluation per octave, about an order of
+  magnitude cheaper (the GL_TIME_ELAPSED figures were removed: they
+  mis-measure on this GPU).
 - **The field is RG32F, not RG16F.** Half floats step by 1/64 px at 16–32 px
   and 1/8 px at 200 px; the time test's second difference caught the steps.
   At ¼ resolution 32 bits cost ~1 MB at 1080p.
@@ -158,35 +160,39 @@ runs shows whether both builds rendered the same picture.
 **Measuring.** `run_tests.sh` compiles the plugin with `-DDISPLACE_PROFILE`,
 which adds GL_TIME_ELAPSED queries per pass (a ring, read 8 frames late) and
 nothing else; the Release bundle has none of it (checked with `nm`: no query,
-glFinish or glReadPixels symbols). Traps found on the way, all on this M3 Pro
-under Apple's GL-over-Metal:
+glFinish or glReadPixels symbols). **GL_TIME_ELAPSED timer queries mis-measure
+on this GPU** (Apple's GL on Metal: they moved with changes that wall time did
+not see, e.g. a clear), so the suite's printed times and its < 2 ms check are
+only a coarse guard; benches must use wall time with glFinish blocks. The
+older query-based before/after table and per-pass figures were removed from
+this file because they do not reproduce.
 
-- Reading a query in the frame that issued it, or a query around a 20-frame
-  batch, also times the GPU waiting for the CPU; both came out 2–3× high.
-  The suite times **isolated** frames (glFinish after each, test only).
-- The GPU is shared — other agents' suites ran alongside, as other layers do
-  in Arena — and the median of identical code moved ±50 % between runs. The
-  suite reports the 5th percentile (the uncontended cost) and checks < 2 ms on
-  it; before/after below were run as separate binaries **alternated five
-  times**, median of the five run-medians.
-- Timer resolution: passes under ~0.05 ms often read 0. Per-pass numbers are
-  an indication of the split, totals are the comparison.
+Wall time (2026-12-13), ms per frame on the M3 Pro, submission included: a
+fresh instance per setting, 4 rotating moving 8-bit inputs, blocks of 12
+frames back to back with a glFinish after each block, median of 20 blocks
+after 4 warm-up blocks, median of 5 rounds alternating the builds in separate
+processes. VRAM is Metal's `currentAllocatedSize` after 30 frames minus
+before. Heavy = Amount 200, Scale 64, Smear 2, Drift 1; noise heavy also
+Detail 5.
 
-GPU ms per frame, isolated, median of 5 alternated runs (heavy = everything on:
-Amount 200, Scale 64, Smear 2, Drift 1; noise heavy also Detail 5):
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 |
+|---|---|---|---|
+| Mix 0 (= a plain copy pass) | 0.16 | 0.13 | 0.54 |
+| Amount 0 (bypass) | 0.16 | 0.13 | 0.54 |
+| **default** (Noise) | **0.24** | **0.20** | **0.80** |
+| Luma | 0.30 | 0.23 | 1.09 |
+| Smear 2 | 0.62 | 0.49 | 2.31 |
+| Smear 4 | 0.62 | 0.49 | 2.31 |
+| noise heavy | 0.66 | 0.52 | 2.48 |
+| luma heavy | 0.69 | 0.53 | 2.61 |
 
-| | default | noise heavy | luma heavy | Amount 0 |
-|---|---|---|---|---|
-| 1920×1080 before → after | 0.29 → 0.28 | 1.14 → 0.90 | 1.34 → 0.93 | 0.29 → 0.14 |
-| 2048×768 before → after | 0.26 → 0.24 | 0.83 → 0.74 | 1.10 → 1.03 | 0.22 → 0.11 |
-| 1536×1024 before → after | 0.21 → 0.24 | 0.87 → 0.76 | 1.08 → 0.88 | 0.22 → 0.14 |
-
-(Default moved within the ±15 % noise; the low quantile says ~0.07 ms both.)
-Where the time goes: the **smear pass** dominates whenever it is on (~0.2–0.5
-ms at 1080p: an 8-byte RGBA16F read + write per pixel); the field pass at ¼
-resolution is ~0.02–0.1 ms; the luma pass after the change ~0.005–0.1 ms.
-VRAM per instance at 1080p: 40 MB before (everything allocated up front),
-now 1 MB at the defaults, +1.4 MB once Luma is used, +33 MB once Smear is.
+The default frame is ~1.5× a plain copy pass. Where the time goes: the
+**smear pass** dominates whenever it is on (~0.4 ms of the 0.62 at 1080p: an
+8-byte RGBA16F read + write per pixel); the field pass at ¼ resolution and
+the half-resolution luma pass are small (Luma adds ~0.06 ms at 1080p).
+VRAM per instance: 1.1 MB at the defaults at 1080p (4.2 at 4K), 3.0 MB once
+Luma is used (10.0 at 4K), 33 MB once Smear is (132 at 4K); before the
+2026-12-02 review everything was allocated up front.
 
 **Done:**
 - *Bypass:* Mix 0, or Amount 0 with Smear off, is one pass (the input straight
@@ -207,14 +213,14 @@ now 1 MB at the defaults, +1.4 MB once Luma is used, +33 MB once Smear is.
   `glGetUniformLocation` every time: 29 per frame). CPU only.
 - *Output pass reads the untouched input only when Mix < 100.*
 
-- *4K pass (2026-12-13), output byte-identical* (A/B: HEAD and new build alternated in separate processes, 16 moving 4K/1080p frames, every output frame of 8 settings compared byte for byte: identical.): one FBO
-  per render target (attached once when the texture is made, no per-pass
-  attach/detach), and every offscreen pass **clears its target first**
-  (each overwrites every texel; the clear spares the tile GPU loading the old
-  contents). Default 1080p 0.29 -> 0.23 ms, 4K 0.85 -> 0.77; Smear 2 1080p
-  0.69 -> 0.63; Luma 0.38 -> 0.31. The default frame is now ~1.05-1.25x a
-  plain copy pass. Isolated-frame CPU +0.05 ms (driver clear setup after a
-  glFinish), back to back unchanged.
+- *4K pass (2026-12-13), reverted:* one FBO per render target (attached
+  once when the texture was made) and a glClear before every offscreen pass
+  were tried. Wall time showed no change in any setting (1.000 ± 0.5 %
+  against the build before; the claimed gains were timer-query artefacts), so
+  both were reverted on 2026-12-13: one FBO with per-pass attach, no clears.
+  Output byte-identical (in-memory FNV hash over every output frame of
+  parameter sequences in 10-frame segments, including Smear on/off, Luma,
+  Mix 0 -> 100 and Edge Clamp, at 1920×1080 and 1283×721).
 
 **Already optimal, left as is:** no CPU↔GPU sync anywhere on the render path;
 no per-frame allocation (buffers only on resize / first use); the field at ¼
@@ -229,7 +235,8 @@ pattern as Difference).
   8 bits stalls the fade near black (Difference's trap).
 - *A separate output pass after the smear pass.* The history must persist, and
   one draw cannot write both our texture and the host's framebuffer.
-- *A coarser or Scale-adaptive field.* The field pass is ~0.02–0.1 ms; a
+- *A coarser or Scale-adaptive field.* The field pass is a small part of the
+  0.24 ms default frame (0.16 of which is the copy-pass floor); a
   coarser grid aliases fine octaves at small Scale, and an adaptive size would
   reallocate (or need a sub-rectangle) while Scale is dragged.
 - *The field inline in the output pass* (to save the render-pass switch):

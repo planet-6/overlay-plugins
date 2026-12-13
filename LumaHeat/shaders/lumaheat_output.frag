@@ -6,7 +6,8 @@
 //   t   += MotionAmount * heat + grain
 //   out  = palette( t ), premultiplied by the input's alpha, alpha kept
 //
-// Mix blends with the untouched input; Mix 0 returns it bit for bit.
+// Mix meša z nespremenjenim vhodom; pri Mix 0 vticnik namesto tega rise
+// lumaheat_copy.frag, ki vrne vhod bit za bitom.
 uniform sampler2D InputTexture;  // padded, premultiplied: read through MaxUV
 uniform sampler2D LumaTexture;   // ( blurred luma * a, blurred a )
 uniform sampler2D TrailTexture;  // motion heat, R16F
@@ -63,14 +64,8 @@ float ValueNoise( vec2 p, int seed )
 
 void main()
 {
+	// Mix 0 tu ne pride: plugin takrat riše lumaheat_copy.frag.
 	vec4 source = texture( InputTexture, uv * MaxUV );
-	if( Mix <= 0.0 )
-	{
-		// Mix 0: mix( source, ..., 0 ) je source, zato ostalega (svetlost,
-		// paleta, šum) sploh ne računamo. Enotna veja: isti bajti, manj dela.
-		fragColor = source;
-		return;
-	}
 
 	// The same ( luma * a, a ) the luma pass would have stored, taken from the
 	// input sample this pass reads anyway when there is nothing to blur.

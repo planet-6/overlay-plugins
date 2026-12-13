@@ -218,33 +218,40 @@ plus `check_steps4.png` from the numeric Steps check. After the
 optimisation pass all ten were compared with the pre-optimisation build's:
 bit-identical.
 
-## Performance (M3 Pro; the user's sizes 1920×1080, 2048×768, 1536×1024)
+## Performance (M3 Pro; the user's sizes 1920×1080, 2048×768, 1536×1024, and 4K)
 
-`tools/test_slitscan perf` (built by `run_tests.sh`) times `ProcessOpenGL`
-with `GL_TIME_ELAPSED` over 240 isolated frames (`glFinish` before each).
-The GPU is shared — other Arena layers in a show, other agents' suites while
-this was measured — and contention only ever adds time, so the **10th
-percentile** is the number to read; the median is printed beside it. The
-per-pass timers (`SLITSCAN_PASS_TIMING`, defined only by `run_tests.sh`; the
-CMake bundle has no query, `glFinish` or read-back in it — check with
-`nm -u`) attribute almost nothing to the small capture render pass on Apple's
-tiler, so the capture is measured as an A/B on the total (`skipCapture`).
+Wall time, no timer queries (2026-12-13 bench): a fresh instance per
+setting, 4 rotating moving 8-bit inputs (smooth gradient bands with a bright
+disc), blocks of 12 frames back to back with `glFinish` after each block,
+median of 20 blocks after 4 warm-up blocks, median of 5 rounds alternating
+builds in separate processes. ms per frame including submission. A plain
+copy pass is 0.16 ms at 1080p, 0.13 at 2048×768, 0.53 at 4K. VRAM = Metal
+`currentAllocatedSize` after 30 frames minus before (the history is
+allocated up front for the current Delay and Quality).
+`GL_TIME_ELAPSED` timer queries mis-measure on this GPU (Apple GL on Metal),
+so benches must use wall time with `glFinish` blocks. `tools/test_slitscan
+perf` (built by `run_tests.sh`; `test_slitscan perf WxH ...` takes any size)
+still prints `GL_TIME_ELAPSED` figures: read them as a sanity check that the
+path ran, not as a measurement. The earlier timer-query tables (before /
+after, per pass) were removed. The per-pass timers (`SLITSCAN_PASS_TIMING`)
+are defined only by `run_tests.sh`; the CMake bundle has no query,
+`glFinish` or read-back in it (check with `nm -u`).
 
-GPU ms, total p10, best of 3 interleaved rounds against the pre-optimisation
-build (same harness, per-pixel noise input):
+| ms per frame (VRAM) | 1920×1080 | 2048×768 | 3840×2160 |
+|---|---|---|---|
+| **default** (1 s, Q 75, Rows) | **0.35** (318 MB) | **0.28** (230 MB) | **1.20** (1042 MB, capped) |
+| Q 100, 4 s, Angle | 0.40 (1028 MB, capped) | 0.33 (1020 MB) | 1.38 (1020 MB) |
+| Q 100, 4 s, Luma | 0.53 (1028 MB) | 0.46 (1020 MB) | 1.55 (1020 MB) |
+| Radius, Q 50 | 0.33 (144 MB) | 0.27 (103 MB) | 1.11 (542 MB) |
+| Mix 0 (capture + one-fetch output) | 0.25 | 0.19 | 0.91 |
 
-| size | setting | before | after | output pass after | CPU after | VRAM |
-|---|---|---|---|---|---|---|
-| 1920×1080 | default (1 s, Q 75, Rows) | 0.51 | 0.50 | 0.39 | 0.05 | 303 MB |
-| 1920×1080 | Q 100, 4 s, Angle | 0.58 | 0.58 | 0.42 | 0.06 | 1020 MB (capped, 129 fr) |
-| 1920×1080 | Q 100, 4 s, Luma on noise | 2.27 | 2.23 | 2.04 | 0.06 | 1020 MB |
-| 1920×1080 | Mix 0 | 0.50 | 0.38 | 0.26 | 0.03 | — |
-| 2048×768 | default | 0.41 | 0.40 | 0.29 | 0.05 | 230 MB |
-| 2048×768 | Q 100, 4 s, Luma on noise | 1.85 | 1.76 | 1.63 | 0.06 | 1020 MB (170 fr) |
-| 2048×768 | Mix 0 | 0.42 | 0.31 | 0.20 | 0.03 | — |
-| 1536×1024 | default | 0.40 | 0.40 | 0.29 | 0.06 | 230 MB |
+Mix 0 costs more than a plain copy because the capture into the history
+keeps running (see Traps). CPU time in `ProcessOpenGL` is ~0.05 ms
+(~0.03 at Mix 0). The capture render pass is small next to the output pass;
+its timer-query estimate was removed. Luma here is measured on the bench's
+smooth moving picture; on per-pixel noise it is several times dearer (see
+below), a case this bench does not measure.
 
-The capture is ~0.04–0.1 ms (inside the noise); the table uploads time at 0.
 **The output pass is the cost**, and it is bandwidth: per pixel one live fetch,
 two age-table and two slot-table texel fetches, and two history fetches (one
 when the cross-fade weight is 0). Its worst case is **Luma on per-pixel
@@ -275,7 +282,7 @@ Deliberately not done: a blit instead of the capture draw (the capture is
 already in the noise; a blit needs the host's texture attached to our FBO
 every frame for nothing measurable); skipping the capture at Delay 0 / Mix 0
 (a stale history would show minutes-old frames when animated back up);
-double-buffered table textures (the uploads are 0–4 KB and time at 0, and
+double-buffered table textures (the uploads are 0–4 KB, and
 CPU time in `ProcessOpenGL` is ~0.05 ms, so there is no stall to remove);
 removing the `glGetIntegerv` / `glIsEnabled` calls that save the host's
 viewport, blend and FBO (they are what restores the host's state); a cheaper
@@ -287,10 +294,10 @@ snapshots compared byte for byte with the previous build). The output pass
 no longer reads the live input up front: it is fetched only for Luma, for
 Mix < 100 % or with no history, and otherwise just in the age-0 pixels
 (`textureLod`, non-uniform flow; level 0 is what `texture()` read).
-`mix( live, c, 1.0 )` is exactly `c`. GPU ms, median of 3 alternating
-rounds: 3840×2160 default 1.22 → 1.07, Q 100 Angle 1.44 → 1.26, Radius
-Q 50 1.11 → 0.98, Luma unchanged (2.9); 1920×1080 default 0.27 → 0.24.
-`test_slitscan perf WxH ...` measures any size (e.g. 3840x2160).
+`mix( live, c, 1.0 )` is exactly `c`. Wall time, 19be531 -> HEAD:
+3840×2160 default 1.34 → 1.20 ms, Q 100 Angle 1.56 → 1.38, Radius Q 50
+1.23 → 1.11, Luma unchanged (1.55 both: it reads the live input anyway);
+1920×1080 default 0.385 → 0.35, 2048×768 0.305 → 0.28.
 
 At 4K the 1 GiB budget is what shapes the history: Quality 75 stores
 2880×1620 (18.7 MB a frame), so the default 1 s at 60 fps (68 frames

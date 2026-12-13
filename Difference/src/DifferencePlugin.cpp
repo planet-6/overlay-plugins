@@ -545,12 +545,10 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const int next = 1 - current;
 	if( !bypass )
 	{
+		// Brez glClear pred prehodom: prehod sicer prepiše vsak piksel obeh
+		// ciljev, a brisanje na tem GPU ni pohitrilo ničesar (wall time,
+		// 2026-12-13).
 		OffscreenTarget target( trailFbo[ next ], bufferWidth, bufferHeight );
-		// Prehod prepiše vsak piksel obeh ciljev, zato je njuna stara vsebina
-		// odveč: glClear pove ploščičnemu GPU, naj je ne nalaga iz pomnilnika
-		// (sicer prebere 12 bajtov na piksel za nič). Barva brisanja je vseeno
-		// katera, zato gostiteljeve ne spreminjamo.
-		glClear( GL_COLOR_BUFFER_BIT );
 		// Barvna sled za Difference, le najmočnejši kanal za Clip in Mask.
 		const FFGLShader&     shader = trailIsRgb ? accumShader : accumSingleShader;
 		const AccumLocations& loc    = trailIsRgb ? accumLoc : accumSingleLoc;

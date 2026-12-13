@@ -82,7 +82,7 @@ zero crossing 0.58 rad, 8 sectors, Gaussian fall-off `exp(-3.125 |v|²)`.
   the stroke-size test caught it. Each tap reads the 2ⁿ box copy whose texel is
   no wider than the step (`PaintMath::SourceLevel`), built by pass 2 only when
   needed. The first fix was `glGenerateMipmap` every frame, which rebuilt a
-  whole RGBA16F chain at a cost of 0.3–0.8 ms at 1080p.
+  whole RGBA16F chain every frame, a large share of the frame.
 - **Kuwahara cost tricks that change nothing in the result:** walk the ellipse
   in its own frame, each row only over its span; taps in ±v pairs (the weights
   at −v are those at v shifted by 4 sectors); variance summed over rgb needs
@@ -96,7 +96,7 @@ zero crossing 0.58 rad, 8 sectors, Gaussian fall-off `exp(-3.125 |v|²)`.
   are unchanged.
 - **Brush noise is a texture, not a hash.** 256² RG8, REPEAT + LINEAR, made at
   InitGL from a fixed integer hash (deterministic). The arithmetic value noise
-  it first used cost 2 ms per 1080p frame. R is the bristles, G the same noise
+  it first used cost more than the whole Kuwahara pass. R is the bristles, G the same noise
   pre-smoothed over 4 texels (one stroke's brightness), so one fetch per LIC
   tap gives both scales. 11 taps over ±1.6·Radius: a shorter span with fewer
   taps (tried) read as scratchy hatching instead of streaks.
@@ -127,8 +127,8 @@ zero crossing 0.58 rad, 8 sectors, Gaussian fall-off `exp(-3.125 |v|²)`.
   `FFGLShader::Set` calls `glGetUniformLocation` on every call (~45 per frame).
   Now each target owns an FBO attached once, `HostState` reads the host's
   state once and restores it before the output pass, and `Program` caches
-  uniform locations (sampler units are set once at InitGL). None of this is
-  visible to the GPU timer; it is CPU/driver work a host pays per frame.
+  uniform locations (sampler units are set once at InitGL). None of this
+  changes the GPU work; it is CPU/driver work a host pays per frame.
 - **Buffers are rebuilt only on a real size or Quality change** — checked by
   the test (`AllocationsForTests`): frames and a Radius change allocate
   nothing; a Quality change allocates once.
@@ -139,55 +139,50 @@ zero crossing 0.58 rad, 8 sectors, Gaussian fall-off `exp(-3.125 |v|²)`.
 
 ## Performance (M3 Pro, GL 4.1)
 
-**How it is measured, and why not the median.** Arena itself (and other
-plugins' tests) kept rendering on the same GPU during this work, and
-`GL_TIME_ELAPSED` counts the time other processes hold the GPU: medians swung
-2–8× between identical runs. The figures below are the **10th percentile of
-300 frames**, best of three runs, with the previous and current build run
-*alternately* under the same load (a one-off timing tool built against a
-reconstruction of the previous version; `TimeSettings` in the test is the
-lasting equivalent for the current build). The very minimum is
-not used either: single queries sometimes come back short. Per-pass numbers
-are the 20th percentile of the non-zero readings (short passes often read 0
-on Apple's GL); about 0.15 ms of the first pass is per-frame start-up that
-any first query absorbs (measured with a constant-colour prep shader).
+**How it is measured.** Wall time, no timer queries (2026-12-13 bench): a
+fresh instance per setting, 4 rotating moving 8-bit inputs, blocks of 12
+frames back to back with `glFinish` after each block, median of 20 blocks
+after 4 warm-up blocks, median of 5 rounds alternating builds in separate
+processes. ms per frame including submission. A plain copy pass (Mix 0) is
+0.16 ms at 1080p, 0.13 at 2048×768, 0.53 at 4K. VRAM = Metal
+`currentAllocatedSize` after 30 frames minus before. `GL_TIME_ELAPSED` timer
+queries mis-measure on this GPU (Apple GL on Metal), so benches must use
+wall time with `glFinish` blocks; the earlier timer-query figures (before /
+after tables, per-pass splits) were removed for that reason.
 
-| GPU ms | before | after |
-|---|---|---|
-| 1920×1080 **default** | 2.50 (Half) | **0.80** (Quarter) |
-| 1920×1080 Half, Radius 10 | 2.50 | 1.43 |
-| 1920×1080 Quarter, Radius 10 | 0.99 | 0.80 |
-| 1920×1080 **max** (Full, Radius 32, all up) | 9.04 | **3.50** |
-| 2048×768 **default** | 2.10 (Half) | **0.59** (Quarter) |
-| 2048×768 Half, Radius 10 | 2.10 | 0.94 |
-| 2048×768 **max** | 7.34 | **2.57** |
+| ms per frame (VRAM) | 1920×1080 | 2048×768 | 3840×2160 |
+|---|---|---|---|
+| Mix 0 (copy) | 0.16 | 0.13 | 0.53 |
+| **default** (Quarter, Radius 10) | **0.64** (6 MB) | **0.52** (4 MB) | **2.37** (20 MB) |
+| Half, Radius 10 | 1.10 (13 MB) | 0.84 (9 MB) | 4.34 (48 MB) |
+| Full, Radius 10 | 3.32 (49 MB) | 2.53 (37 MB) | 13.06 (196 MB) |
+| **max** (Full, Radius 32, all sliders up) | 2.77 (49 MB) | 2.12 (37 MB) | 10.89 (197 MB) |
 
-Per pass at 1920×1080 (before → after; after has the extra `down` slot):
+The 4K pass (2026-12-13) did not touch Painting: 19be531 and HEAD measure
+the same on every row (ratio 1.00).
 
-| | prep | down | tensor | blur H+V | Kuwahara | output |
-|---|---|---|---|---|---|---|
-| Half (old default) | 0.33 (incl. mipmaps) → 0.27 | – → 0.02 | 0.01 → 0.06 | 0.11 → 0.11 | 1.26 → 0.48 | 0.54 → 0.27 |
-| Quarter (new default) | 0.17 → 0.25 | – → 0 | 0.03 → 0.05 | 0.04 → 0.07 | 0.13 → 0.17 | 0.54 → 0.28 |
-| max | 0.77 → 0.35 | – → 0.23 | 0.24 → 0.12 | 2.06 → 0.27 | 4.82 → 1.65 | 0.64 → 0.34 |
+What made it cheap (the GPU-cost round, 2026-12-02; its timer-query numbers
+were removed): the Kuwahara grid (4 → 2.5 steps per radius, taps on a box
+copy), the flow at half the work resolution, `glGenerateMipmap` gone, the
+output pass at 17 fetches instead of ~40, and Quarter as the default — at
+1:1 it is hard to tell from Half (`photo_2_quarter_crop` vs
+`photo_2_half_crop`), because the joint-bilateral upsample puts every edge
+back where the input has it. The two extra passes this added cost nothing
+measurable, so merging passes was not worth its complexity.
 
-What moved it: the Kuwahara grid (4 → 2.5 steps per radius, taps on a box
-copy), the flow at half the work resolution (blur at max 2.1 → 0.3 ms),
-`glGenerateMipmap` gone, the output pass at 17 fetches instead of ~40, and
-Quarter as the default — at 1:1 it is hard to tell from Half
-(`photo_2_quarter_crop` vs `photo_2_half_crop`), because the joint-bilateral
-upsample puts every edge back where the input has it. Two extra passes were
-measured to cost < 0.05 ms, so merging passes was not worth its complexity.
+**Full stays expensive: ≈ 3 ms at 1080p, 13 ms at 4K, at any Radius** (the
+tap count is bounded, so Radius 10 and 32 cost about the same; Radius 32
+even measures a little less). It is 4× the pixels of Half and 16× those of
+Quarter, each making its own 8-sector decision over ~20 taps; there is no
+cheaper way to decide per output pixel. Its only gain over Half is about
+half a pixel of edge placement, which the upsample mostly recovers. Use it
+on small compositions only.
 
-**Full stays expensive: ≈ 3.5–5 ms at any Radius** (the tap count is
-bounded, so Radius 10 and 32 cost about the same; the spread is contention).
-It is 4× the pixels of Half and 16× those of Quarter, each making its own 8-sector
-decision over ~20 taps; there is no cheaper way to decide per output pixel.
-Its only gain over Half is about half a pixel of edge placement, which the
-upsample mostly recovers. Use it on small compositions only.
-
-3840×2160 default (Quarter): ~2.9 ms p10. In-test timing (`TimeSettings`)
-prints all of this for 1920×1080, 2048×768, 1536×1024 and 3840×2160; the test
-fails if the default's 1080p 10th percentile exceeds 1.0 ms.
+In-test timing (`TimeSettings`) prints GPU times for 1920×1080, 2048×768,
+1536×1024 and 3840×2160 from `GL_TIME_ELAPSED`; those figures are not
+measurements (see above). The test fails if the default's 1080p 10th
+percentile exceeds 1.0 ms: a coarse guard against a gross regression, not
+a measurement.
 
 ## Verifying without Resolume
 
@@ -205,7 +200,7 @@ edge-preserving (in-region variance < ¼ of the input's, edge 10–90 % width
 4/10/20 → stroke (autocorrelation) length 2/6/11 px; no magenta at the frame
 edge at Radius 32 / Stretch 3 at every Quality; Mix 0 bit-exact (the bypass);
 resize reallocates; host FBO/viewport/blend; no GL errors; default ≤ 1.0 ms
-(10th percentile) at 1080p. The timing blocks check that every timed
+(10th percentile, timer query: a coarse guard only) at 1080p. The timing blocks check that every timed
 `ProcessOpenGL` returned `FF_SUCCESS` and that the default output differs from
 the uploaded input at each size, so a failing or bypassed path can never pass
 as a fast one.
@@ -226,8 +221,8 @@ tensor, sectors or anisotropy, so it is most likely the classic isotropic
 filter: square/round regions that blur across a diagonal edge and leave no
 stroke direction. That is roughly this plugin at Stretch 0 with Brush,
 Canvas and Edges at 0 — the difference is the strokes following the edges,
-the texture, and the edge-aware upsample at reduced cost (0.8 ms at 1080p by
-default). **Not A/B-tested
+the texture, and the edge-aware upsample at reduced cost (0.64 ms at 1080p by
+default, wall time). **Not A/B-tested
 in Arena yet.** Also built in and partly overlapping: Posterize (fewer
 colours), EdgeDetect ("looks like a sketch or blueprint"), Saturation,
 Sharpen, Dilate.

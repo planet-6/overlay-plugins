@@ -62,6 +62,7 @@ private:
 	ffglex::FFGLShader     blurShader;  // luminance + one blur direction
 	ffglex::FFGLShader     motionShader;// frame difference folded into the heat trail
 	ffglex::FFGLShader     outputShader;// levels, motion, noise, palette -> host
+	ffglex::FFGLShader     copyShader;  // Mix 0: vhod -> gostitelj, isti bajti brez dela izhodnega shaderja
 	ffglex::FFGLScreenQuad quad;
 
 	// One framebuffer per target texture, built with the textures: switching
@@ -101,6 +102,7 @@ private:
 		GLint maxUV = -1, pictureSize = -1, paletteRow = -1, paletteWidth = -1, low = -1, high = -1, gamma = -1,
 		      minLevelSpan = -1, motionAmount = -1, noiseAmount = -1, noiseCell = -1, seed = -1, mix = -1, lumaFromInput = -1;
 	} outputUniforms;
+	GLint copyMaxUV = -1;
 
 	// Resolume calls the setters on its own threads (Input Controller, MIDI,
 	// OSC) while ProcessOpenGL runs on the render thread. Nothing a setter does

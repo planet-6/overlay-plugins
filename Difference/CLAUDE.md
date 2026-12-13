@@ -122,63 +122,82 @@ Also from the review: uniform locations are cached at `InitGL` (the SDK's
 the trail pass entirely** — only the output pass runs, as a copy, and the
 history is marked stale so the trail restarts clean when Mix comes back.
 
-`tools/run_tests.sh` ends with a GL_TIME_ELAPSED bench. The time is printed,
-not checked, but the bench fails the suite if `InitGL` or any `ProcessOpenGL`
-fails, or if the output (of a still gradient) equals the input at Mix 100 or
-differs from it at Mix 0 — so it cannot pass with nothing rendered. Measured with Arena
-open on the same GPU, so absolute numbers move ±30 % between runs; the ratio
-to the one-pass Mix 0 baseline is the stable figure:
+**Measuring.** `tools/run_tests.sh` ends with a GL_TIME_ELAPSED bench. The
+time is printed, not checked, but the bench fails the suite if `InitGL` or any
+`ProcessOpenGL` fails, or if the output (of a still gradient) equals the input
+at Mix 100 or differs from it at Mix 0, so it cannot pass with nothing
+rendered. **GL_TIME_ELAPSED timer queries mis-measure on this GPU** (Apple's GL
+on Metal: they moved with changes that wall time did not see, e.g. a clear),
+so the suite's printed times are only a coarse guard; benches must use wall
+time with glFinish blocks. The figures below are wall time (2026-12-13): a
+fresh instance per setting, 4 rotating moving 8-bit inputs, blocks of 12
+frames back to back with a glFinish after each block, median of 20 blocks
+after 4 warm-up blocks, median of 5 rounds alternating the builds in separate
+processes; ms per frame on the M3 Pro, submission included. VRAM is Metal's
+`currentAllocatedSize` after 30 frames minus before. Older GL_TIME_ELAPSED
+figures were removed from this file because they do not reproduce.
 
-| 1920×1080 | GPU ms |
-|---|---|
-| Mix 0 (one copy pass — the floor) | ~0.48 |
-| defaults (Softness 1) | ~1.15 (≈ 2.4× the floor) |
-| Softness 0 / 8 | within noise of the default |
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 |
+|---|---|---|---|
+| Mix 0 (one copy pass, the floor) | 0.16 | 0.13 | 0.53 |
+| defaults (Clip, Softness 1) | 0.56 | 0.44 | 2.11 |
+| Softness 0 | 0.45 | 0.35 | 1.68 |
+| Softness 8 | 0.56 | 0.44 | 2.12 |
+| Decay 0 | 0.52 | 0.40 | 1.94 |
+| Output Mask | 0.56 | 0.44 | 2.11 |
+| Output Difference (colour trail) | 0.77 | 0.60 | 2.94 |
 
-**4K pass (2026-12-13), output byte-identical** (A/B: HEAD and new build alternated in separate processes, 16 moving 4K/1080p frames, every output frame of 8 settings compared byte for byte: identical.)
+The default is ~3.6× a copy pass at 1080p, ~4× at 4K. VRAM per instance:
+Clip/Mask 24 MB at 1080p, 18 MB at 2048×768, 96 MB at 4K (R16F trail pair +
+RGBA8 previous pair); Output Difference 48 / 36 / 191 MB (RGBA16F trail).
 
-- The trail pass has one FBO per ping-pong target (attached at allocation)
-  and **clears it before drawing**: the pass overwrites every pixel, and the
-  clear tells the tile GPU not to load 12 bytes a pixel of old contents.
-  1080p defaults 0.81 -> 0.67 ms; 4K ~3.0 -> ~2.9 ms. The isolated-frame CPU
-  time rises ~0.04 ms (the driver's clear setup after a glFinish); back to
-  back it is unchanged.
+**4K pass (2026-12-13)**, output byte-identical. Wall time against the build
+before it (A = 19be531):
+
 - **Mix 0 draws with the copy shader** instead of `mix( input, ..., 0 )`,
-  which still read the whole RGBA16F trail: 1080p 0.34 -> 0.21, 4K 1.1-1.4 ->
-  0.6 ms (= one copy pass).
-- **Decay 0 skips the trail read** (`trail * 0` is 0): 1080p 0.81 -> 0.55.
+  which still read the whole RGBA16F trail: 1080p 0.29 -> 0.16 ms, 4K 1.04 ->
+  0.53 (= one copy pass).
+- **Decay 0 skips the trail read** (`trail * 0` is 0): 1080p 0.77 -> 0.65,
+  4K 2.95 -> 2.46.
+- The trail pass got one FBO per ping-pong target (attached at allocation)
+  and a **glClear before drawing**, meant to spare the tile GPU loading the old
+  contents. Wall time showed no effect (1.000 ± 0.5 % against A; the claimed
+  gain was a timer-query artefact), so the **clear was removed** again on
+  2026-12-13 (byte-identical, same wall time). The two `trailFbo` stay: the
+  round-2 trail-format switch uses them to detect a failed allocation.
 
-4K defaults is now ~5x a copy pass: 28 bytes a pixel in the trail pass, 16 in
-the output pass, the floor for a full-resolution float trail plus an 8-bit
-previous frame. VRAM 47 MB at 1080p, 190 MB at 4K (2x RGBA16F + 2x RGBA8); since round 2
-only with Output = Difference (Clip/Mask: 24 / 95 MB, see below).
-
-**Round 2 (2026-12-13)** (A/B against HEAD, alternated 5 rounds at 1080p and
-6 at 4K; GPU ms, medians):
+**Round 2 (2026-12-13)** (wall time, HEAD before round 2 = e79cc7d vs now,
+ms per frame):
 
 | | 1080p HEAD | 1080p now | 4K HEAD | 4K now |
 |---|---|---|---|---|
-| Clip / Mask defaults | 0.68 | 0.47 | 2.87 | 1.99 |
-| Decay 0 | 0.57 | 0.43 | 2.42 | 1.85 |
-| Output Difference | 0.67 | 0.68 (same) | 2.89 | 2.94 (same) |
+| Clip / Mask defaults | 0.77 | 0.56 | 2.94 | 2.11 |
+| Softness 0 | 0.73 | 0.45 | 2.80 | 1.68 |
+| Decay 0 | 0.65 | 0.52 | 2.46 | 1.94 |
+| Output Difference | 0.77 | 0.77 (same) | 2.94 | 2.94 (same) |
 
 - **Single-channel trail for Clip and Mask** (Decisions above): the trail
   pass moves 16 instead of 28 bytes a pixel and the output pass reads 2
-  instead of 8 of trail. VRAM in Clip/Mask 47.5 -> 23.7 MB at 1080p,
-  189.8 -> 94.9 MB at 4K. Proven bit-identical against HEAD at 1080p and 4K
+  instead of 8 of trail. VRAM in Clip/Mask 47.8 -> 23.9 MB at 1080p,
+  191.3 -> 95.6 MB at 4K. Proven bit-identical against HEAD at 1080p and 4K
   over 60 moving frames of 28 Clip/Mask settings (Decay 0 / 0.05 / 0.5 / 2 /
   8 s, 3 frames, 1 beat, a Decay sweep, Mix 100 / 50 / 1 / 0 / 0 -> 100,
   extreme Threshold / Gain / Softness), plus Difference output and every
   switch into Clip/Mask: every output byte equal (compared in memory).
 - **Tried and dropped: clearing the host's target before the output pass**
   (viewport-limited, only when provably lossless). A `GL_TIME_ELAPSED` A/B
-  showed ~0.12-0.14 ms less on Mix 0 / bypass paths, but wall time with no
-  timer query (clear toggled every other frame in one process, glFinish,
-  1000+ frames per case) did not improve on any path at 1080p or 4K
-  (isolated frames within +-0.01 ms; back-to-back Mix 0 frames 0.01 ms
-  slower at 4K): the timer query, not the GPU, was what the clear changed.
+  suggested a gain on Mix 0 / bypass paths, but wall time with no timer query
+  (clear toggled every other frame in one process, glFinish, 1000+ frames per
+  case) did not improve on any path at 1080p or 4K: the timer query, not the
+  GPU, was what the clear changed.
+
+The removal of the trail-pass clear (above) was checked the same way: an
+in-memory FNV hash over every output frame of parameter sequences in 10-frame
+segments (including Output switches, Decay 0, Mix 0 -> 100), at 1920×1080 and
+1283×721, is identical to HEAD (179c062).
 
 **Not optimised, deliberately:** the trail at full resolution. Half resolution
 would halve the trail pass but soften the motion mask's edges, which is the
-whole picture in Mask/Difference output. Softness taps cost nothing measurable
-(the pass is bandwidth-bound, not ALU-bound).
+whole picture in Mask/Difference output. Softness is not free: Softness 0
+(no disc average) is ~20 % cheaper than the default 1, while 8 costs the same
+as 1 (wall time above).

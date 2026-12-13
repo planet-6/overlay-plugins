@@ -111,7 +111,8 @@ Arena calls `SetBeatInfo` and whether `barPhase` is 0..1 per bar is the open
   `datamosh_cut.frag` counts failed blocks; above half, the mosh pass keeps
   the history, adds no residual and refreshes nothing. It runs and is read on
   the GPU — no readback. It is one fragment, so its fetches are serial: a
-  32×32 lattice cost 0.24 ms, more than the motion search; 12×12 is ~0.
+  32×32 lattice cost more than the motion search (timer query, not
+  re-measured); 12×12 is negligible.
 - **"Reliable" is relative to the block's contrast** (`error ≤ 0.5 × contrast
   + 0.01`). An absolute error limit could not tell a cut between two
   low-contrast scenes from motion in a high-contrast one — the first cut test
@@ -216,68 +217,75 @@ Amount 150).
 
 ## Performance
 
-GL_TIME_ELAPSED around isolated frames (`glFinish` before and after — test
-only; Displace's trap: a query spanning the CPU side reads 2–3× high), the
-baseline (Mix 0 = one copy pass) interleaved in the same run because the GPU
-is shared. Per-pass timers are compiled in only with `-DDATAMOSH_PROFILE`
-(`run_tests.sh` sets it); the Release bundle has no `glFinish`,
-`glReadPixels`, `glGetTexImage`, query or mipmap symbols (checked with `nm -u`).
-The bench is also a check that the plugin ran: it fails the suite if `InitGL`
-or any `ProcessOpenGL` fails, or if a setup's output equals the input (Mix 0:
-if it differs from it).
+**Wall time (2026-12-13), the authoritative numbers.** Measured with a
+separate wall-time bench (not in the repo): a fresh instance per setting, 4
+rotating moving 8-bit inputs (gradient bands with a bright moving disc and a
+dark corner; "black" = a black background with a moving disc and square),
+blocks of 12 frames back to back with `glFinish` after each block, median of
+20 blocks after 4 warm-up blocks, median of 5 rounds alternating builds in
+separate processes. ms per frame on the M3 Pro, submission included; a plain
+copy pass is 0.16 ms at 1080p, 0.13 at 2048×768, 0.53 at 4K. VRAM = Metal
+`currentAllocatedSize` after 30 frames minus before.
 
-| | p10 | median |
-|---|---|---|
-| 1920×1080 Mix 0 (baseline copy) | 0.22 | 0.23 |
-| 1920×1080 defaults (16 px) | 1.24 | 1.43 |
-| 1920×1080 8 px blocks | 1.60 | 1.93 |
-| 1920×1080 64 px, Smooth | 1.14 | 1.29 |
-| 2048×768 Mix 0 | 0.18 | 0.19 |
-| 2048×768 defaults | 1.11–1.15 | 1.28–1.32 |
-| 2048×768 8 px blocks | 1.31 | 1.58 |
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 | VRAM 1080p / 4K |
+|---|---|---|---|---|
+| Mix 0 (= plain copy) | 0.16 | 0.13 | 0.53 | 0 / 0 MB |
+| **defaults (16 px)** | **1.15** | **0.97** | **3.89** | 49.9 / 197.5 MB |
+| 8 px blocks | 1.53 | 1.16 | 4.28 | 51.9 / 204.3 MB |
+| 64 px, Smooth | 1.06 | 0.83 | 3.84 | 49.1 / 195.0 MB |
+| defaults, black scene | 0.98 | 0.77 | 3.33 | 49.9 / 197.5 MB |
 
-Per pass at 1080p defaults (medians): luma pyramid 0.21, motion 0.26, cut
-~0, mosh 0.39, output 0.20 ms. About 5–6 copy passes' worth: the luma pass
-reads the input once, the mosh pass reads input + last clip + history and
-writes history + clip, the output pass reads input + history. That is the
-floor for this design; the motion search itself is a fifth of it.
+**GL_TIME_ELAPSED timer queries mis-measure on this GPU** (Apple's GL over
+Metal): figures from them did not reproduce in wall time, so the earlier
+timer tables and per-pass splits were removed. The suite's own
+`run_tests.sh` bench still times isolated frames with `GL_TIME_ELAPSED`
+(per-pass timers compiled in only with `-DDATAMOSH_PROFILE`, which
+`run_tests.sh` sets); treat its printed times as a coarse guard only.
+Benches must use wall time with `glFinish` blocks. The Release bundle has no
+`glFinish`, `glReadPixels`, `glGetTexImage`, query or mipmap symbols (checked
+with `nm -u`). The suite's bench is also a check that the plugin ran: it fails
+the suite if `InitGL` or any `ProcessOpenGL` fails, or if a setup's output
+equals the input (Mix 0: if it differs from it).
 
-**Done:** search at 1/16–1/4 resolution with fixed unrolled sample counts
-(motion pass 0.68 → 0.26 ms); cut lattice 32×32 → 12×12 (0.24 → ~0 ms); Mix 0
-early-out (one pass); uniform locations cached; one FBO per target; host
-state saved/restored once; no per-frame allocation (buffers on resize /
-Block Size change only); no mipmaps; no CPU↔GPU sync on the render path.
+The defaults cost about 7 copy passes in wall time at 1080p and 4K: the luma
+pass reads the input once, the mosh pass reads input + last clip + history
+and writes history + clip, the output pass reads input + history. That is the
+floor for this design; the motion search itself is a small part of it.
+
+**Done:** search at 1/16-1/4 resolution with fixed unrolled sample counts;
+cut lattice 32×32 -> 12×12 (the 32×32 lattice cost more than the motion
+search); Mix 0 early-out (one pass, = a copy in wall time); uniform locations
+cached; one FBO per target; host state saved/restored once; no per-frame
+allocation (buffers on resize / Block Size change only); no mipmaps; no
+CPU↔GPU sync on the render path.
 
 **Optimisation review (2026-12-02, second pass):** old and new interleaved in
-one process, isolated frames, output byte-identical in every setup. p10 ms, on
-a busy GPU (so compare the pairs, not with the table above):
-
-| | old | new |
-|---|---|---|
-| 1920×1080 defaults, everything moving | 1.48 | 1.40 |
-| 1920×1080 shapes on black | 1.53 | 1.02 |
-| 2048×768 defaults, everything moving | 1.32 | 1.16 |
-| 2048×768 shapes on black | 1.32 | 0.84 |
+one process, output byte-identical in every setup. Timed with
+`GL_TIME_ELAPSED`, so its numbers were removed; the old build was not
+re-measured.
 
 - The motion pass skips the search for a block the zero vector already matches
   within `kZeroMargin` (nothing can beat it by the margin, so the result is the
-  same). Free on moving content, most of the pass on still or black content.
+  same). Free on moving content, most of the pass on still or black content:
+  in wall time the black scene is about 15 % cheaper than the moving one
+  (1080p 0.98 vs 1.15 ms, 4K 3.33 vs 3.89).
 - `BindTarget` clears each target, so the tile-based GPU does not load its old
-  contents (about 7 %). Noise floor of the method, old against old: ~3 %.
+  contents. The ~7 % this was credited with came from the timer query; the
+  same clears in Difference, Displace, Film and LumaHeat showed no wall-time
+  effect (2026-12-13), so treat it as unproven here.
 
-**4K (2026-12-13):** the bench now also runs 3840×2160: defaults ~3.8 ms
-against a 0.57 ms copy pass; per pass luma 0.34, motion 0.65, mosh 1.68,
-output 0.92. The mosh pass moves 28 bytes a pixel (3x a copy in bytes, 2.9x
-in time) and the output 16 (1.6x): both at the bandwidth floor of this
-design; targets are already cleared and have fixed FBOs. Nothing lossless
-was left to take. VRAM 195 MB at 4K (none while Mix has been 0 from the start).
+**4K (2026-12-13):** the bench also runs 3840×2160: defaults 3.89 ms against
+a 0.53 ms copy pass, unchanged from before the 4K work (19be531: 3.88; black
+scene 3.33 -> 3.33). The mosh pass moves 28 bytes a pixel and the output 16:
+both at the bandwidth floor of this design. Nothing lossless was left to take.
+VRAM 198 MB at 4K (none while Mix has been 0 from the start).
 
 **Deliberately NOT optimised:** history at full resolution in RGBA16F (the
 output IS the history; 8 bits would band and stall); the separate clean-clip
 copy (the residual needs last frame's colour at full resolution); a separate
 output pass (the history must persist, and one draw cannot write our texture
 and the host's framebuffer). VRAM at 1080p: ~50 MB (2× RGBA16F history, 2×
-RGBA8 clip, small pyramids and block textures).
+RGBA8 clip, small pyramids and block textures; 49.9 MB measured).
 
 ## Overlap with Arena
 

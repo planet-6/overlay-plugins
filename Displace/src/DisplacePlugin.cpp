@@ -100,49 +100,26 @@ GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum format, 
 	return texture;
 }
 
-// FBO z eno teksturo, pripeto enkrat ob alokaciji teksture: prehod ga na
-// sličico le veže, nič pripenjanja in odpenjanja.
-GLuint MakeTargetFbo( GLuint texture )
-{
-	GLuint fbo = 0;
-	glGenFramebuffers( 1, &fbo );
-	ScopedFBOBinding bind( fbo, ScopedFBOBinding::RB_REVERT );
-	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0 );
-	const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
-	if( status != GL_FRAMEBUFFER_COMPLETE )
-	{
-		char warn[ 128 ];
-		std::snprintf( warn, sizeof( warn ), "Displace: WARNING framebuffer incomplete after allocation (status 0x%04x)", static_cast< unsigned >( status ) );
-		FFGLLog::LogToHost( warn );
-	}
-	return fbo;
-}
-
-// Riše v eno od naših tekstur skozi njen FBO: naš viewport, brez mešanja.
-// Gostiteljev FBO (ScopedFBOBinding RB_REVERT), viewport in mešanje se vrnejo
-// ob koncu obsega, da izhodni prehod riše natanko tja, kamor gostitelj
-// pričakuje. Prepisano iz Difference.
-//
-// Vsak prehod prepiše vsak teksel svojega cilja (zaslonski pravokotnik, brez
-// mešanja), zato stara vsebina cilja ni nikoli potrebna: glClear pove
-// ploščičnemu GPU, naj je ne nalaga iz pomnilnika (pri zgodovini Smear je to
-// bilo 8 bajtov na piksel). Barva brisanja je vseeno katera, zato
-// gostiteljeve ne spreminjamo.
+// Renders into one of our own textures: our FBO, our viewport, no blending.
+// The host's FBO (ScopedFBOBinding RB_REVERT), viewport and blend state come
+// back when it goes out of scope, so the output pass draws exactly where the
+// host expects. Copied from Difference.
 class OffscreenTarget
 {
 public:
-	OffscreenTarget( GLuint fbo, int width, int height ) :
+	OffscreenTarget( GLuint fbo, GLuint texture, int width, int height ) :
 		fboScope( fbo, ScopedFBOBinding::RB_REVERT )
 	{
 		glGetIntegerv( GL_VIEWPORT, savedViewport );
 		blendWasOn = glIsEnabled( GL_BLEND );
 		if( blendWasOn )
 			glDisable( GL_BLEND );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0 );
 		glViewport( 0, 0, width, height );
-		glClear( GL_COLOR_BUFFER_BIT );
 	}
 	~OffscreenTarget()
 	{
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
 		fboScope.EndScope();
 		glViewport( savedViewport[ 0 ], savedViewport[ 1 ], savedViewport[ 2 ], savedViewport[ 3 ] );
 		if( blendWasOn )
@@ -330,6 +307,7 @@ FFResult DisplacePlugin::InitGL( const FFGLViewportStruct* vp )
 		DeInitGL();
 		return FF_FAIL;
 	}
+	glGenFramebuffers( 1, &fbo );
 	LookUpUniforms();
 
 	FFGLLog::LogToHost( "Displace: InitGL OK" );
@@ -433,7 +411,6 @@ bool DisplacePlugin::EnsureBuffers( int width, int height )
 	fieldWidth   = std::max( 1, ( width + kFieldDivisor - 1 ) / kFieldDivisor );
 	fieldHeight  = std::max( 1, ( height + kFieldDivisor - 1 ) / kFieldDivisor );
 	fieldTexture = MakeTexture( fieldWidth, fieldHeight, GL_RG32F, GL_RG, GL_FLOAT, false );
-	fieldFbo     = MakeTargetFbo( fieldTexture );
 	bufferWidth  = width;
 	bufferHeight = height;
 	historyValid = false;
@@ -456,7 +433,6 @@ void DisplacePlugin::EnsureLumaTexture()
 	lumaWidth   = std::max( 1, bufferWidth / 2 );
 	lumaHeight  = std::max( 1, bufferHeight / 2 );
 	lumaTexture = MakeTexture( lumaWidth, lumaHeight, GL_R16F, GL_RED, GL_HALF_FLOAT, true );
-	lumaFbo     = MakeTargetFbo( lumaTexture );// le nivo 0, mipi se zgradijo iz njega
 	// Mip levels of the chain: floor( log2( max side ) ) + 1.
 	lumaLevels = 1;
 	for( int side = std::max( lumaWidth, lumaHeight ); side > 1; side /= 2 )
@@ -469,19 +445,11 @@ void DisplacePlugin::EnsureHistoryTextures()
 		return;
 	history[ 0 ] = MakeTexture( bufferWidth, bufferHeight, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, false );
 	history[ 1 ] = MakeTexture( bufferWidth, bufferHeight, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, false );
-	historyFbo[ 0 ] = MakeTargetFbo( history[ 0 ] );
-	historyFbo[ 1 ] = MakeTargetFbo( history[ 1 ] );
 	historyValid = false;
 }
 
 void DisplacePlugin::ReleaseBuffers()
 {
-	for( GLuint* target : { &lumaFbo, &fieldFbo, &historyFbo[ 0 ], &historyFbo[ 1 ] } )
-	{
-		if( *target != 0 )
-			glDeleteFramebuffers( 1, target );
-		*target = 0;
-	}
 	if( lumaTexture != 0 )
 		glDeleteTextures( 1, &lumaTexture );
 	if( fieldTexture != 0 )
@@ -598,7 +566,7 @@ FFResult DisplacePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 			EnsureLumaTexture();
 			lumaLod = std::min( std::max( std::log2( scaleNow / 8.0f ) - 1.0f, 0.0f ), static_cast< float >( std::max( lumaLevels - 2, 0 ) ) );
 			{
-				OffscreenTarget         target( lumaFbo, lumaWidth, lumaHeight );
+				OffscreenTarget         target( fbo, lumaTexture, lumaWidth, lumaHeight );
 				ScopedShaderBinding     shaderBinding( lumaShader.GetGLID() );
 				ScopedSamplerActivation activateSampler( 0 );
 				Scoped2DTextureBinding  textureBinding( input.Handle );
@@ -617,7 +585,7 @@ FFResult DisplacePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		// ---- 2. The displacement field, px, at quarter resolution ----
 		PROFILE_BEGIN( kPassField );
 		{
-			OffscreenTarget     target( fieldFbo, fieldWidth, fieldHeight );
+			OffscreenTarget     target( fbo, fieldTexture, fieldWidth, fieldHeight );
 			ScopedShaderBinding shaderBinding( fieldShader.GetGLID() );
 
 			// In Noise mode the luma chain may not exist (allocated lazily) and is
@@ -652,7 +620,7 @@ FFResult DisplacePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 			const double advectGain = displacemath::AdvectGain( smearNow, unit, frameSeconds, bpm );
 			const int    next       = 1 - current;
 			{
-				OffscreenTarget     target( historyFbo[ next ], bufferWidth, bufferHeight );
+				OffscreenTarget     target( fbo, history[ next ], bufferWidth, bufferHeight );
 				ScopedShaderBinding shaderBinding( flowShader.GetGLID() );
 
 				ScopedSamplerActivation activate0( 0 );
@@ -784,6 +752,9 @@ FFResult DisplacePlugin::DeInitGL()
 			q = 0;
 #endif
 	ReleaseBuffers();
+	if( fbo != 0 )
+		glDeleteFramebuffers( 1, &fbo );
+	fbo = 0;
 	lumaShader.FreeGLResources();
 	fieldShader.FreeGLResources();
 	flowShader.FreeGLResources();

@@ -14,19 +14,19 @@ were learned there the hard way.
 
 ## Layout: one standalone CMake project per effect
 
-| Folder | Arena name | ID | Tests | GPU at 1080p, defaults (M3 Pro, after the 2026-12-02 review) |
+| Folder | Arena name | ID | Tests | GPU at 1080p / 4K, defaults (wall time, ms per frame, M3 Pro, 2026-12-13; a plain copy pass is 0.16 / 0.53) |
 |---|---|---|---|---|
-| `Difference/` | P6 Overlay Diff | `P6DF` | 119 | ~2.4× a plain copy pass (2 passes) |
-| `Film/` | P6 Overlay Film | `P6FM` | 194 | ~0.8 ms (was 1.2–1.4) |
-| `Displace/` | P6 Overlay Fluid | `P6DP` | 199 | ~0.3 ms; heavy Smear ~0.9 |
-| `SlitScan/` | P6 Overlay Slit | `P6SS` | 275 | ~0.5 ms, 303 MB VRAM |
-| `LumaHeat/` | P6 Overlay Heat | `P6LH` | 306 | ~0.3 ms |
-| `Painting/` | P6 Overlay Paint | `P6PT` | 202 | ~0.8 ms at Quarter (was 2.5 at Half); Full ~3.5 |
-| `LumaLines/` | P6 Overlay Lines | `P6LL` | 306 | ~1.0 ms (was 2.8); 480 lines ~2.4 |
-| `LumaPoints/` | P6 Overlay Point | `P6LP` | 293 | ~0.5 ms; Density 480 ~0.9 |
-| `Datamosh/` | P6 Overlay Mosh | `P6DM` | 168 | ~1.3 ms, about a third less on still or black content; ~50 MB VRAM |
-| `PixelSort/` | P6 Overlay Sort | `P6PS` | 305 | 1.1–1.5 ms (exact sort), about 40 % less on mostly black content; free angles were ~2.5–3, now about 25 % less |
-| `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 303 | ~0.3 ms GPU + ~0.2 ms CPU (async readback) |
+| `Difference/` | P6 Overlay Diff | `P6DF` | 119 | 0.56 / 2.11 (Clip); Output Difference 0.77 / 2.94 |
+| `Film/` | P6 Overlay Film | `P6FM` | 194 | 0.65 / 2.31 |
+| `Displace/` | P6 Overlay Fluid | `P6DP` | 199 | 0.24 / 0.80; Smear 0.62 / 2.31 |
+| `SlitScan/` | P6 Overlay Slit | `P6SS` | 275 | 0.35 / 1.20, 318 MB VRAM at 1080p |
+| `LumaHeat/` | P6 Overlay Heat | `P6LH` | 306 | 0.33 / 1.16 |
+| `Painting/` | P6 Overlay Paint | `P6PT` | 202 | 0.64 / 2.37 at Quarter; Half 1.10 / 4.34; Full 3.32 / 13.1 |
+| `LumaLines/` | P6 Overlay Lines | `P6LL` | 306 | 0.74 / 2.10; 480 lines 1.82 / 3.71 |
+| `LumaPoints/` | P6 Overlay Point | `P6LP` | 293 | 0.56 / 1.71; Density 480 0.94 / 2.11 |
+| `Datamosh/` | P6 Overlay Mosh | `P6DM` | 168 | 1.15 / 3.89, about 15 % less on mostly black content; ~50 MB VRAM at 1080p |
+| `PixelSort/` | P6 Overlay Sort | `P6PS` | 305 | 1.18 / 4.27 (exact sort), about 15 % less on mostly black content; 45° 1.86 / 7.32 |
+| `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 303 | 0.37 / 1.37 + ~0.2 ms CPU (async readback) |
 
 Display names were "P6 …", then "Planet 6 …", and became "P6 Overlay …" on
 2026-12-02 at the user's request. The prefix leaves 5 of FFGL's 16 characters,
@@ -35,14 +35,24 @@ so Liquid became Fluid and Points became Point. IDs did not change.
 **The performance review (2026-12-02) found the same host-side costs in every
 effect** — check any new one for them first: the SDK's `FFGLShader::Set( name )`
 calls `glGetUniformLocation` on every call (cache locations at `InitGL`); one
-shared FBO re-attached per pass (give each target its own FBO); host FBO /
+shared FBO re-attached per pass (an own FBO per target measured no faster in
+wall time on the M3 Pro, and in Film it kept the glow pyramid resident, +7 MB
+at 4K, so per-pass attach is fine); host FBO /
 viewport / blend saved and restored around every pass instead of once per
 frame; no Mix 0 early-out; and **unused samplers bound to texture 0**, which
 makes Apple's GL log "unloadable texture" and fall back to a slower path (bind
 a real stand-in). Painting additionally rebuilt a full RGBA16F mip chain every
-frame (0.3–0.8 ms). GPU timings on this machine are only comparable when
-measured against a baseline in the same run: Arena and other processes share
-the GPU, and single medians moved ±50 % or more.
+frame.
+
+**GL_TIME_ELAPSED timer queries mis-measure on this GPU** (Apple's GL on
+Metal: they moved with changes that wall time showed did nothing, e.g. the
+2026-12-13 per-pass clears), so benches must use wall time: blocks of frames
+back to back with a `glFinish` after each block, builds alternated in separate
+processes, compared against a baseline in the same run (Arena and other
+processes share the GPU). The table above is such a bench (fresh instance per
+setting, 4 rotating moving inputs, blocks of 12 frames, median of 20 blocks,
+median of 5 alternated rounds); the suites' own printed timings are timer
+queries and only a coarse guard.
 
 All eleven were built on 2026-12-02 (the last four after the review, with its lessons applied from the start) and verified offscreen only; **none has been
 loaded in Arena yet**. Each folder's `CLAUDE.md` has a "what to test in Arena"

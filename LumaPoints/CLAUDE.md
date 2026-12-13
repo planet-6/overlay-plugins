@@ -204,49 +204,47 @@ development.
 
 ## Performance
 
-`tools/bench.sh` builds the same test file with Release flags and **no
-`LUMAPOINTS_PROFILE`** (the bundle has no query code: `nm -u` shows no
-`glBeginQuery`, `glFinish`, `glReadPixels` or mipmap calls) and runs only the
-timing: 40 frames back to back per configuration, one `GL_TIME_ELAPSED` query
-each read after the batch (no stall), configurations interleaved over 5
-rounds so other GPU users hit them all alike; plus wall-clock per frame over
-the batch with `glFinish` at both ends. The baseline is Mix 0, which is
-exactly one full-frame copy pass. M3 Pro, 2026-12-02, Arena not running:
+**Wall time (2026-12-13), the authoritative numbers.** Measured with a
+separate wall-time bench (not in the repo): a fresh instance per setting, 4
+rotating moving 8-bit inputs (gradient bands with a bright moving disc and a
+dark corner), blocks of 12 frames back to back with `glFinish` after each
+block, median of 20 blocks after 4 warm-up blocks, median of 5 rounds
+alternating builds in separate processes. ms per frame on the M3 Pro,
+submission included; Mix 0 is exactly one full-frame copy pass (0.16 ms at
+1080p, 0.13 at 2048×768, 0.53 at 4K). VRAM = Metal `currentAllocatedSize`
+after 30 frames minus before.
 
-| 1920 × 1080 | GPU p10 | GPU median | wall / frame | wall minus copy |
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 | VRAM 1080p / 4K |
 |---|---|---|---|---|
-| copy pass (Mix 0) baseline | 0.01 | 0.05 | 0.15 | — |
-| **defaults** (160 across, Glow 40) | **0.51** | **0.54** | 0.73 | 0.58 |
-| defaults, Glow 0 | 0.35 | 0.38 | 0.54 | 0.39 |
-| Solid | 0.52 | 0.56 | 0.73 | 0.58 |
-| 480 across | 0.89 | 0.94 | 1.22 | 1.07 |
-| 480 across, size 6, Solid | 0.95 | 1.01 | 1.27 | 1.11 |
-| 160 across, size 16 Soft | 0.71 | 0.75 | 0.97 | 0.82 |
+| Mix 0 (= plain copy) | 0.16 | 0.13 | 0.53 | 10.1 / 39.9 MB |
+| **defaults** (160 across, Glow 40) | **0.56** | **0.41** | **1.71** | 12.3 / 48.2 MB |
+| defaults, Glow 0 | 0.42 | 0.31 | 1.13 | 10.2 / 40.0 MB |
+| Solid | 0.57 | 0.43 | 1.74 | 20.4 / 80.6 MB |
+| 480 across | 0.94 | 0.71 | 2.11 | 13.3 / 49.2 MB |
+| 480 across, size 6, Solid | 0.99 | 0.75 | 2.22 | 21.4 / 81.6 MB |
+| 160 across, size 16 Soft | 0.78 | 0.55 | 1.77 | 12.3 / 48.2 MB |
 
-| 2048 × 768 | GPU p10 | GPU median | wall / frame | wall minus copy |
-|---|---|---|---|---|
-| copy pass (Mix 0) baseline | 0.00 | 0.03 | 0.10 | — |
-| **defaults** | **0.34** | **0.36** | 0.50 | 0.40 |
-| defaults, Glow 0 | 0.23 | 0.24 | 0.38 | 0.28 |
-| Solid | 0.35 | 0.38 | 0.54 | 0.44 |
-| 480 across | 0.64 | 0.67 | 0.88 | 0.78 |
-| 480 across, size 6, Solid | 0.69 | 0.73 | 0.94 | 0.85 |
-| 160 across, size 16 Soft | 0.47 | 0.50 | 0.66 | 0.57 |
+**GL_TIME_ELAPSED timer queries mis-measure on this GPU** (Apple's GL over
+Metal), so the earlier GPU-timer columns were removed. `tools/bench.sh`
+(Release flags, no `LUMAPOINTS_PROFILE`; the bundle has no query code:
+`nm -u` shows no `glBeginQuery`, `glFinish`, `glReadPixels` or mipmap calls;
+`tools/bench.sh [other-root] [WxH ...]` takes sizes and an older copy for
+before/after) still prints `GL_TIME_ELAPSED` next to its wall-clock column;
+use the wall-clock column, and treat the suite's printed timer times as a
+coarse guard only. Benches must use wall time with `glFinish` blocks.
 
 **Trap: Apple's GL timer queries do not split per pass.** The per-pass
 profile (`run_tests.sh` defines `LUMAPOINTS_PROFILE`, which wraps each pass
 in its own stalling query) reports the point pass as **0.000 ms** and puts
-~0.3 ms on the tiny map pass — the tile-based GPU runs a pass's work when the
-render target changes, so time lands on the wrong query. Only the whole-frame
-numbers above are trustworthy, and the wall-clock column agrees with them
-(it adds ~0.15 ms of submission and copy). Use per-pass numbers only for
-before/after of the same pass, never as an absolute.
+most of the frame on the tiny map pass: the tile-based GPU runs a pass's work
+when the render target changes, so time lands on the wrong query. Never use
+per-pass timer numbers as an absolute.
 
-Glow costs ~0.16 ms at 1080p. 480 across (130 k instances of 4 vertices) is
-the expensive case: tiny instanced draws are inefficient on this GPU. A single
-`GL_TRIANGLES` draw of 6 vertices per point from `gl_VertexID` would be the
-next thing to try if a show needs 480 across cheaper; it was not needed for
-the defaults.
+Glow costs ~0.14 ms at 1080p and ~0.58 at 4K (defaults minus Glow 0). 480
+across (130 k instances of 4 vertices) is the expensive case: tiny instanced
+draws are inefficient on this GPU. A single `GL_TRIANGLES` draw of 6 vertices
+per point from `gl_VertexID` would be the next thing to try if a show needs
+480 across cheaper; it was not needed for the defaults.
 
 **4K pass (2026-12-13), output bit-identical** (39 scenario outputs at
 1920×1080, 3840×2160 and 2048×768, and all 18 test snapshots, compared byte
@@ -257,18 +255,17 @@ memory-bound, so the wins are bytes not moved:
   cleared in Additive, so the driver loaded and stored it every frame
   (2 × 33 MB at 4K).
 - **The depth buffer exists only once Solid is used** (kept afterwards, so
-  toggling Blend never reallocates): 4K VRAM 83 → 50 MB at the default
-  (1080p 21 → 12 MB). `TestDepthOnlyForSolid` checks Additive allocates
+  toggling Blend never reallocates): 4K VRAM 80.6 -> 48.2 MB at the default
+  (1080p 20.4 -> 12.3 MB). `TestDepthOnlyForSolid` checks Additive allocates
   none and Solid after Additive equals a fresh Solid instance bit for bit.
 - **The output pass reads the input only when it is in the result**
   (Background Clip or Mix < 100 %).
 
-GPU ms, median of 3 alternating rounds against the previous build:
-3840×2160 defaults 1.80 → 1.55, Glow 0 1.25 → 1.00, Solid 1.85 → 1.59
-(Solid gains only from the input skip), 480 across 2.22 → 1.97;
-1920×1080 defaults 0.51 → 0.45, Glow 0 0.36 → 0.30.
-`tools/bench.sh [other-root] [WxH ...]` now takes sizes and an older copy for
-before/after. Tried and dropped: issuing the point map's five vertical taps
+Wall time before (19be531) -> after: 3840×2160 defaults 1.96 -> 1.71,
+Glow 0 1.40 -> 1.13, Solid 1.99 -> 1.74 (input skip and Additive FBO
+change), 480 across 2.35 -> 2.11; 1920×1080 defaults 0.64 -> 0.56, Glow 0
+0.48 -> 0.42. Real in wall time, about the size the timer query showed.
+Tried and dropped: issuing the point map's five vertical taps
 together (LumaLines' 4K win): bit-identical, but no measurable gain here
 (160 × 90 map texels, not 1024 × 100).
 

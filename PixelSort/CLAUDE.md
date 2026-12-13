@@ -34,8 +34,9 @@ expensive". Measured, a true sort is affordable — after three attempts:
 
 1. **Rank count** (first version): each pixel counts the pixels of its span
    with a smaller key → its target; a second pass inverts the scatter into a
-   gather. Exact and simple, but quadratic in the span: **3.1 ms** at 1080p,
-   Length 256, **12 ms** at Length 1024 on a bright picture.
+   gather. Exact and simple, but quadratic in the span: about twice the
+   shipped sort's cost at Length 256 and far more at Length 1024 on a bright
+   picture (timer-query figures, removed: they mis-measure on this GPU).
 2. **Merge sort on a composite key** (shipped). The trick that makes one
    ordinary sort of the whole cell respect the spans: sort on
    `spanStart * 2048 + key`, where spanStart is the position at which the
@@ -145,7 +146,7 @@ Envelope precedent); they keep their values.
 - **Transparent pixels are walls** (alpha < 0.5/255): the clip's shape is
   kept. Pixels are moved whole, premultiplied RGBA, alpha included.
 - **Shader traps found on the way:** `float[16]`/`float[20]` arrays indexed in
-  nested loops spilled to memory (init 0.5 ms, odd-even 0.55 ms a pass) —
+  nested loops spilled to memory (each such pass several times slower) —
   both are written out in vec4s with fixed swizzles now. GLSL 4.1 has no
   `mix()` for `uvec4` and reserves the word `packed`; both cost a failed
   compile.
@@ -190,7 +191,8 @@ texture, time driven by `SetClockForTests`. **305 checks**:
   labels ("Settle (beats)"), Settle/Unit hidden in Sort, no reallocation when
   Angle turns, one on a resize, host FBO / viewport / blend / program /
   texture bindings restored, no GL errors.
-- GPU timing: every timed `ProcessOpenGL` returned `FF_SUCCESS`, and the
+- GPU timing (`GL_TIME_ELAPSED`, a guard only, not a measurement): every
+  timed `ProcessOpenGL` returned `FF_SUCCESS`, and the
   default output differs from the uploaded input at each size, so a failing
   or bypassed path cannot pass as a fast one.
 
@@ -201,58 +203,64 @@ a second in, and `prog_1_third.png`.
 
 ## Performance
 
-GL_TIME_ELAPSED per `ProcessOpenGL`, 80 frames, median (10th percentile),
-M3 Pro, measured while other processes shared the GPU (the Mix 0 copy is the
-same-run baseline; single numbers move ±20 %). Per-pass times come from a
-test-only `PIXELSORT_PROFILE` build (no queries, `glFinish` or readbacks in
-the Release bundle).
+Wall time, no timer queries (2026-12-13 bench): a fresh instance per
+setting, 4 rotating moving 8-bit inputs (gradient bands with a bright disc,
+mostly in band), blocks of 12 frames back to back with `glFinish` after each
+block, median of 20 blocks after 4 warm-up blocks, median of 5 rounds
+alternating builds in separate processes. ms per frame on the M3 Pro,
+including submission. A plain copy pass (Mix 0) is 0.16 ms at 1080p, 0.13 at
+2048×768, 0.53 at 4K. VRAM = Metal `currentAllocatedSize` after 30 frames
+minus before: 50 MB at 1080p and 2048×768, 193 MB at 4K, in every setting.
+`GL_TIME_ELAPSED` timer queries mis-measure on this GPU (Apple GL on Metal),
+so benches must use wall time with `glFinish` blocks; the suite's own GPU
+timing (and the earlier timer-query tables and per-pass splits, removed) is
+only a sanity check that the path ran. Per-pass timing hooks exist only in
+the test-only `PIXELSORT_PROFILE` build (no queries, `glFinish` or readbacks
+in the Release bundle).
 
-| | 1920×1080 | 2048×768 |
-|---|---|---|
-| Mix 0 (one copy pass) | 0.11 (0.09) | 0.10 (0.07) |
-| **Sort, defaults** (Length 256: key, walls, init, 4 merges, output) | **1.6 (1.3–1.5)** | **1.2 (1.1)** |
-| Sort, Length 8 (no merge pass) | 0.6 (0.5) | 0.5 (0.45) |
-| Sort, Length 1024 (6 merges) | 2.0 (1.7–1.9) | 1.6 (1.4) |
-| Sort, 45° (2.2× the work area) | 3.0 (2.5–2.7) | 2.6 (2.3) |
-| Sort, Feather 16 | 1.6–1.8 | 1.3–1.4 |
-| Progressive, Settle 2 s (~2 phases, 1 pass) | 0.7 (0.6) | 0.6 (0.5) |
-| Progressive at the 32-phase cap (4 passes) | 1.6–1.7 (1.5) | 1.5 (1.3–1.4) |
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 |
+|---|---|---|---|
+| Mix 0 (one copy pass) | 0.16 | 0.13 | 0.52 |
+| **Sort, defaults** (Length 256: key, walls, init, 4 merges, output) | **1.18** | **0.90** | **4.27** |
+| Sort, Length 8 (no merge pass) | 0.54 | 0.41 | 1.89 |
+| Sort, Length 1024 (6 merges) | 1.53 | 1.13 | 5.67 |
+| Sort, 45° (2.2× the work area) | 1.86 | 1.59 | 7.32 |
+| Sort, Feather 16 | 1.28 | 0.98 | 4.70 |
+| Progressive, Settle 2 s | 0.65 | 0.49 | 2.32 |
+| Progressive, Settle 16 s | 0.54 | 0.41 | 1.94 |
+| *Shapes on black:* Sort, defaults | 1.01 | 0.71 | 3.70 |
+| *Shapes on black:* Sort, 45° | 1.74 | 1.51 | 6.81 |
+| *Shapes on black:* Progressive, Settle 16 s | 0.54 | 0.41 | 1.93 |
 
-Per merge pass ~0.17 ms at 1080p; the merge path's binary search is not the
-bottleneck (Length 1024's longer searches cost almost the same per pass).
-History at the default, same machine: rank count 3.1 ms → float merge sort
-2.1 → vectorised init 1.8 → packed uints 1.3–1.5 (p10).
+("Shapes on black": a black picture with a moving bright disc and square.)
+The merge path's binary search is not the bottleneck: Length 1024's two
+extra merge passes add about 0.35 ms at 1080p over the default. History at
+the default (rank count → float merge sort → vectorised init → packed uints)
+roughly halved the cost; its timer-query figures were removed.
 
 **Optimisation review (2026-12-02, second pass):** init, merge and step return
 early for a texel of four walls -- a wall never moves, so its value is already
 final (the shaders say why it is exact). Old and new interleaved in one
-process, output byte-identical in every setup. p10 ms, on a busy GPU (compare
-the pairs, not with the table above):
-
-| | old | new |
-|---|---|---|
-| 1920×1080 defaults, full picture in band | 2.07 | 2.01 |
-| 1920×1080 shapes on black | 2.01 | 1.25 |
-| 1920×1080 45° (empty corners are walls) | 4.21 | 3.09 |
-| 2048×768 shapes on black | 1.54 | 0.93 |
-| 2048×768 45° | 2.91 | 2.15 |
-| 2048×768 Progressive at the cap, shapes on black | 1.86 | 0.96 |
-
-So the cost now DOES depend on the picture: what is outside the band is cheap.
+process, output byte-identical in every setup. So the cost DOES depend on
+the picture: what is outside the band is cheap. In the wall-time bench the
+shapes-on-black scene costs about 15 % less than the moving gradient at the
+default (1080p 1.01 vs 1.18 ms, 4K 3.70 vs 4.27) and 7 % less at 45°; the
+review's larger timer-query gains (up to ~40 %) were measured on a scene with
+far more of the picture out of band and are not reproduced here.
 Tried and dropped: skipping a merge whose two runs are already in order (two
-more fetches everywhere; 5-15 % slower on full pictures), and clearing each
-target before its pass, which helps Mosh (the textures here are
-allocated at the diagonal, so a clear costs more than it saves: 3-15 % slower).
+more fetches everywhere; slower on full pictures), and clearing each target
+before its pass (slower here; wall time later showed such clears gain
+nothing on this GPU anyway).
 
 **4K review (2026-12-13), nothing kept.** At 3840×2160 the default costs
-~4.5 ms (Length 8 1.9, Length 1024 5.9, 45° 7.5); each merge pass ~0.65 ms,
-about 1.6× a plain copy of the same bytes. Tried, both bit-identical
-(51 scenario outputs at three sizes):
+4.27 ms wall time (Length 8 1.89, Length 1024 5.67, 45° 7.32); 19be531 and
+HEAD measure the same (ratio 1.00 on every row). Tried, both bit-identical
+(51 scenario outputs at three sizes), both judged by timer queries only:
 - Final pass into an RGBA16UI target (Sort mode's State has key 0, 12 bits):
-  4K default 4.55 → 4.39 ms, 1080p 1.17 → 1.10, no gain at 45° or 0°, for
-  +39 MB VRAM at 4K (+10 MB at 1080p, a fifth more). Not worth the memory.
+  a few percent at the default only, no gain at 45° or 0°, for +39 MB VRAM at
+  4K (+10 MB at 1080p, a fifth more). Not worth the memory.
 - Init runs of 32 instead of 16 (one merge pass fewer): the init pass alone
-  went from ~1.9 to ~3.1 ms at 4K (Length 8), more than the merge it saves.
+  got slower by more than the merge it saves.
 
 **Not done, deliberately:** a half-resolution work space (would halve every
 pass but resample the pixels, and a pixel sort's whole point is moving exact
@@ -311,4 +319,5 @@ built-ins:
 5. Panel: Settle and Unit should disappear in Sort and come back in
    Progressive; the label should read "Settle (beats)" etc. (`SetParamVisibility`
    has not been tried in Arena on this pack before).
-6. GPU load on the real output at 45° and Length 1024 (≈2–3 ms here).
+6. GPU load on the real output at 45° and Length 1024 (wall time here at
+   1080p: 1.9 and 1.5 ms; at 4K 7.3 and 5.7 ms).

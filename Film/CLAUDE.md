@@ -155,44 +155,35 @@ still checks that the plugin ran and prints output checksums (below).
 
 ## Performance
 
-Measured by `TestPerformance` at the user's composition sizes: the median of
-200 frames of GL_TIME_ELAPSED around `ProcessOpenGL`, then a second 200 with
-one GL_TIME_ELAPSED query per stage (they cannot nest; GL_TIMESTAMP via
-`glQueryCounter` reads back 0 on this Mac). The stage queries exist only with
-`-DFILM_PASS_TIMING`, which `run_tests.sh` sets and the CMake bundle does
-not — the Release bundle has no queries, no `glFinish`, no `glReadPixels`
-(checked with `nm -u`). Per-stage numbers on Apple's tile GPU are
-approximate (work is attributed per encoder); the totals are what to trust.
-The GPU is shared (Arena, other test runs), so old and new builds were run
-interleaved, six rounds each, and the table takes each one's best median.
+Wall time (2026-12-13), ms per frame on the M3 Pro, submission included: a
+fresh instance per setting, 4 rotating moving 8-bit inputs, blocks of 12
+frames back to back with a glFinish after each block, median of 20 blocks
+after 4 warm-up blocks, median of 5 rounds alternating the builds in separate
+processes. VRAM is Metal's `currentAllocatedSize` after 30 frames minus
+before. **GL_TIME_ELAPSED timer queries mis-measure on this GPU** (Apple's GL
+on Metal: they moved with changes that wall time did not see), so the
+suite's own per-frame and per-stage query times (`TestPerformance`,
+`-DFILM_PASS_TIMING`; the Release bundle has no queries, no `glFinish`, no
+`glReadPixels`) are only a coarse guard; benches must use wall time with
+glFinish blocks. The older GL_TIME_ELAPSED tables and per-stage figures were
+removed from this file because they do not reproduce. Maximum = Grain,
+Grain Size, Grain Color, Glow, Glow Size, Halation, Halation Size at their
+maximum and Trails 4 s.
 
-Medians of GL_TIME_ELAPSED around `ProcessOpenGL`, ms, M3 Pro. "Before
-(quiet)" is one run of the old build while the GPU was idle; the next two
-columns are the best median of six interleaved rounds of the old and the new
-build while Arena and Ableton were also running.
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 |
+|---|---|---|---|
+| Mix 0 (= a plain copy pass) | 0.16 | 0.13 | 0.53 |
+| all off | 0.16 | 0.13 | 0.53 |
+| **defaults** | **0.65** | **0.50** | **2.31** |
+| everything at maximum | 0.65 | 0.50 | 2.31 |
+| trails only | 0.40 | 0.29 | 1.29 |
+| glow only | 0.48 | 0.38 | 1.65 |
+| halation only | 0.47 | 0.37 | 1.65 |
+| grain only | 0.23 | 0.19 | 0.81 |
 
-| Size | Setting | Before (quiet) | Before (shared GPU) | After (shared GPU) |
-|---|---|---|---|---|
-| 1920×1080 | all off | 0.09 | 0.10 | 0.10 |
-| 1920×1080 | defaults | 1.19 | 1.37 | **0.78** |
-| 1920×1080 | everything at maximum | 1.17 | 1.38 | **0.81** |
-| 1920×1080 | maximum, Mix 0 | 1.18 | 1.36 | **0.11** |
-| 1920×1080 | trails only | 0.60 | 0.69 | **0.44** |
-| 1920×1080 | glow only | 0.55 | 0.65 | 0.68 |
-| 1920×1080 | grain only | 0.17 | 0.17 | 0.21 |
-| 2048×768 | all off | 0.10 | 0.11 | 0.11 |
-| 2048×768 | defaults | 0.89 | 1.04 | **0.66** |
-| 2048×768 | everything at maximum | 0.89 | 1.08 | **0.90** |
-| 2048×768 | maximum, Mix 0 | 0.95 | 1.04 | **0.16** |
-| 2048×768 | trails only | 0.49 | 0.55 | **0.34** |
-| 2048×768 | glow only | 0.43 | 0.52 | 0.48 |
-| 1536×1024 | defaults | 0.91 | 1.08 | **0.65** |
-| 1536×1024 | maximum, Mix 0 | 0.89 | 1.14 | **0.11** |
-
-Per stage, after, 1920×1080 defaults (best round): highlights pass ~0.11,
-down chain ~0.05, up chain ~0.08, output ~0.33 ms; 2048×768: ~0.18 / ~0.22 /
-~0.11 / ~0.30. Glow-only and grain-only did not move (the pyramid passes are
-the same; the differences in those rows are inside the run-to-run noise).
+VRAM per instance: 19.2 MB at 1080p, 14.2 at 2048×768, 75.2 at 4K with Glow
+or Halation on; 17.1 / 12.8 / 68.0 MB with both off (trails only, grain only,
+all off, Mix 0), because the pyramid textures are never drawn into then.
 
 The suite's own budget checks (< 2 ms for defaults and maximum, < 0.5 ms all
 off and at Mix 0) gate on the 20th percentile of non-zero frames, not the
@@ -220,21 +211,26 @@ What changed in the optimisation pass, and what it bought:
 - Host-only costs: uniform locations cached at InitGL, sampler units set
   once, one offscreen scope per frame instead of per pass.
 
-**4K pass (2026-12-13), output byte-identical** (A/B: HEAD and new build alternated in separate processes, 16 moving 4K/1080p frames, every output frame of 8 settings compared byte for byte: identical.)
-Every render target has its own FBO, attached at allocation (the highlights
-pass has one per set of outputs it writes: Trails + bloom, Trails only, bloom
-only, so no attachment is ever masked off by `glDrawBuffers` and loaded or
-stored for nothing; that last split measured within noise), and `OffscreenPasses::Target` **clears the
-target first**: each pass overwrites every texel, and the clear spares the tile
-GPU loading the old contents (48 bytes a half-res pixel in the highlights
-pass). 1080p defaults 0.75 -> 0.65 ms; 4K (lowest p10 of 7 rounds on a busy
-GPU) defaults 2.36 -> 2.19, trails only 1.45 -> 1.27, glow only 1.73 -> 1.52.
-Storing `trail - current` instead of `current` was not kept in this pass
-(0.002 % of channels changed by 1/255); round 2 measured it again and kept it,
-below.
+**4K pass (2026-12-13)**, checked in wall time against the build before it
+(19be531). Every render target got its own FBO, attached at allocation (the
+highlights pass one per set of outputs: Trails + bloom, Trails only, bloom
+only), and `OffscreenPasses::Target` **cleared each target first**, meant to
+spare the tile GPU loading the old contents. Wall time showed **no effect**
+(1.000 ± 0.5 % in every setting; the claimed gains were timer-query
+artefacts), and attaching every texture at allocation made the pyramid
+textures resident even with Glow and Halation off: trails only / Mix 0 rose
+from 17.1 to 19.2 MB at 1080p and from 68.0 to 75.2 MB at 4K. Both were
+**removed** on 2026-12-13: Film is back to one FBO whose attachments
+`Target` changes per pass, without clears; VRAM is back to 17.1 / 68.0 MB,
+the time unchanged, the output byte-identical to HEAD (179c062; in-memory FNV
+hash over every output frame of parameter sequences in 10-frame segments,
+including Trails on/off, Mix 0 -> 70 and back to the defaults, at 1920×1080
+and 1283×721). Storing `trail - current` instead of `current` was not kept in
+this pass (0.002 % of channels changed by 1/255); round 2 measured it again
+and kept it, below.
 
 Already optimal, left alone: grain (a branch on a uniform, ~0.07 ms at
-1080p when on, nothing when off); no per-frame allocation (buffers are
+1080p when on, nothing when off; grain only minus all off above); no per-frame allocation (buffers are
 (re)made only on a size change); no CPU-GPU sync anywhere on the render path;
 every sub-effect at 0 already skipped its passes (now Mix 0 too).
 
@@ -267,30 +263,30 @@ Snapshots in `build/tests/`: `00_input`, `01_defaults`, `02`/`03` grain,
 `11_defaults_1080p_crop` (1:1 crop around the white disc — judge grain and
 halation there, not on the 320×180 ones).
 
-**Round 2 (2026-12-13)** (A/B against HEAD, alternated 5 rounds at 1080p
-and 6 at 4K; GPU ms, medians):
+**Round 2 (2026-12-13)** (wall time, HEAD before round 2 = e79cc7d vs now,
+ms per frame):
 
 | | 1080p HEAD | 1080p now | 4K HEAD | 4K now |
 |---|---|---|---|---|
-| trails only | 0.32 | 0.29 | 1.31 | 1.17 |
-| defaults | 0.65 | 0.64 | 2.23 | 2.17 |
-| glow only, grain only, all off | | same | | same |
+| trails only | 0.42 | 0.40 | 1.44 | 1.29 |
+| defaults | 0.66 | 0.65 | 2.37 | 2.31 |
+| everything at maximum | 0.67 | 0.65 | 2.38 | 2.31 |
+| glow only, halation only, grain only, all off | | same | | same |
 
 - **The highlights pass stores `max( trail - current, 0 )`** (output 1, the
   `afterimage` texture, same size and format as the `current` texture it
   replaces) and the output pass reads that one half-res texture instead of
-  the trail and `current`: trails only -9 % at 1080p, -11 % at 4K, defaults
-  -3 % at 4K. VRAM unchanged. The subtraction now happens in float32 before
+  the trail and `current`: trails only -5 % at 1080p, -12 % at 4K, defaults
+  -2.5 % at both. VRAM unchanged. The subtraction now happens in float32 before
   rounding to half instead of after: measured against HEAD over 30-40 moving
   frames at 1080p and 4K, at most 1/255 on 0.001-0.003 % of channels
   (defaults, maximum, trails only, Mix 50); every other setting identical.
 - **Tried and dropped: clearing the host's target before the output pass**
   (viewport-limited, only when provably lossless). A `GL_TIME_ELAPSED` A/B
-  showed ~0.12-0.14 ms less on Mix 0 / bypass paths, but wall time with no
-  timer query (clear toggled every other frame in one process, glFinish,
-  1000+ frames per case) did not improve on any path at 1080p or 4K
-  (isolated frames within +-0.01 ms; back-to-back Mix 0 frames 0.01 ms
-  slower at 4K): the timer query, not the GPU, was what the clear changed.
+  suggested a gain on Mix 0 / bypass paths, but wall time with no timer query
+  (clear toggled every other frame in one process, glFinish, 1000+ frames per
+  case) did not improve on any path at 1080p or 4K: the timer query, not the
+  GPU, was what the clear changed.
 
 ## Overlap with Arena
 

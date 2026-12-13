@@ -260,30 +260,43 @@ is the scene itself.
 
 ## Performance
 
-`tools/bench.sh` (run at the end of `run_tests.sh`) builds
-`tools/bench_blobtrack.cpp` with Release flags and runs the plugin the way a
-host does: frames back to back, one `GL_TIME_ELAPSED` query per frame read
-after the batch, the input cycling through 8 pre-made frames of 12 (or 64)
-moving discs. Every case is printed next to a **plain one-pass copy** of the
-input measured in the same run, because the GPU is shared (Arena was open)
-and absolute numbers move between runs. M3 Pro, two runs:
+**Wall time (2026-12-13), the authoritative numbers.** Measured with a
+separate wall-time bench (not in the repo): a fresh instance per setting, 4
+rotating moving 8-bit inputs (gradient bands with a bright moving disc and a
+dark corner), blocks of 12 frames back to back with `glFinish` after each
+block, median of 20 blocks after 4 warm-up blocks, median of 5 rounds
+alternating builds in separate processes. ms per frame on the M3 Pro,
+submission included; a plain copy pass (Mix 0) is 0.16 ms at 1080p, 0.13 at
+2048×768, 0.53 at 4K. VRAM = Metal `currentAllocatedSize` after 30 frames
+minus before. The bench scene has only a few blobs, so "Max Blobs 64" below
+means the setting, not 64 tracked blobs.
 
-| | 1920×1080 GPU p10 / median | 2048×768 GPU p10 / median | CPU median (GPU busy) | CPU median (GPU idle) |
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 | VRAM 1080p / 4K |
 |---|---|---|---|---|
-| plain copy (baseline) | 0.02–0.04 / 0.07–0.08 | 0.00 / 0.04 | 0.04–0.11 | 0.01 |
-| **defaults, 12 blobs** | **0.17–0.22 / 0.27** (3.2–3.8× copy) | **0.13–0.16 / 0.22–0.27** | **0.24–0.31** (p90 0.5–0.64) | **0.12–0.17** |
-| 64 blobs, All lines, All labels | 0.47–0.50 / 0.54–0.57 | 0.45–0.47 / 0.54–0.56 | 0.57–0.60 (p90 ~1.0) | 0.21–0.25 |
-| + Crosshair, Fill Invert | 0.51–0.54 / 0.59–0.63 | 0.47 / 0.56–0.60 | 0.60–0.65 (p90 ~1.1) | 0.18–0.25 |
-| Mix 0 | = copy | = copy | 0.03–0.11 | 0.01–0.02 |
+| Mix 0 (= plain copy) | 0.16 | 0.13 | 0.54 | 8.6 / 32.5 MB |
+| **defaults** | **0.37** | **0.36** | **1.37** | 8.9 / 33.0 MB |
+| Labels None | 0.30 | 0.32 | 1.10 | 4.9 / 17.1 MB |
+| Lines None, Labels None | 0.30 | 0.32 | 1.10 | 4.9 / 17.1 MB |
+| Max Blobs 64, All lines, All labels | 0.37 | 0.36 | 1.38 | 9.0 / 33.0 MB |
+| + Crosshair, Fill Invert | 0.43 | 0.36 | 1.60 | 9.1 / 33.1 MB |
+
+**GL_TIME_ELAPSED timer queries mis-measure on this GPU** (Apple's GL over
+Metal): figures from them did not reproduce in wall time, so the earlier
+GPU-timer tables were removed. `tools/bench.sh` (run at the end of
+`run_tests.sh`) still prints `GL_TIME_ELAPSED` times next to a plain copy;
+treat them as a coarse guard only. Benches must use wall time with `glFinish`
+blocks. Its CPU figures (submission time per frame, not a GPU timer) stand:
+defaults with 12 discs ~0.24-0.31 ms with the GPU busy (p90 0.5-0.64), ~0.12-0.17
+with the GPU idle (a readback ready every frame, so labelling and tracking
+included); 64 blobs with All lines and All labels ~0.57-0.60 busy, ~0.21-0.25
+idle; Mix 0 ~0.01-0.1.
 
 "GPU idle" drains the GPU before each call (`glFinish` in the bench only), so
-a readback is ready every frame and the column includes labelling and
-tracking; "GPU busy" includes whatever the driver blocks on when the command
-queue is full. Both are well under the 1 ms target at defaults. In the busy
-loop the ring is often full (~550 of 600 frames skip their readback) because
-the bench submits frames far faster than real time; in a host paced at 60 fps
-the GPU finishes a frame's tiny passes long before the next poll, and the
-latency is one frame.
+a readback is ready every frame; "GPU busy" includes whatever the driver
+blocks on when the command queue is full. In the busy loop the ring is often
+full (~550 of 600 frames skip their readback) because the bench submits frames
+far faster than real time; in a host paced at 60 fps the GPU finishes a
+frame's tiny passes long before the next poll, and the latency is one frame.
 
 That last claim is checked, not assumed: after the timed cases the bench runs
 **90 frames paced at ~60 fps** (sleep to 16.7 ms, `glFlush`) at the defaults
@@ -297,9 +310,10 @@ be drawn).
 
 Where it goes: the value and mask passes are ~0.06 Mpx in total and cost
 nothing measurable; the GPU time is the overlay clear + instanced draw at
-output size and the output pass (two full-frame reads, one write) — about
-three copy passes. The 64-blob case is dominated by 2 016 All-lines segments
-(oriented quads, so a long diagonal only shades its own few pixels).
+output size and the output pass (two full-frame reads, one write): the
+defaults cost about 2.3 copy passes in wall time at 1080p, 2.5 at 4K. Many
+All-lines segments are oriented quads, so a long diagonal only shades its own
+few pixels.
 
 **4K pass (2026-12-13), output byte-identical** (A/B against HEAD in separate
 processes, 11 settings incl. Labels toggling every 4 frames and a blob count
@@ -308,21 +322,24 @@ byte for byte):
 
 - **The coverage buffer is RG8 while Labels is None**: only glyphs write the
   halo channel (B), so it is exactly 0 then, and RG8 reads it as 0. Half the
-  overlay's memory and traffic (16 instead of 32 MB at 4K); switching Labels
-  on or off reallocates it in the right format.
+  overlay's memory and traffic; switching Labels on or off reallocates it in
+  the right format. VRAM with Labels None 9.0 -> 4.9 MB at 1080p,
+  33.0 -> 17.1 MB at 4K.
 - **The marks' bounding box** (`BlobMath::OverlayBounds`, conservative: each
   instance's quad from `blobtrack_overlay.vert` plus a margin, clipped to the
   frame) scissors the overlay clear and draw, and the output pass skips the
   coverage fetch outside it (`OverlayBox`), where the buffer would read 0.
-  The scissored clear measured faster than a full one here.
-- 1080p defaults 0.42 -> 0.38 ms; 4K defaults 1.38 -> 1.22, Labels None
-  1.37 -> 1.05, two boxes without lines or labels 1.36 -> 0.94 (lowest p10 of
-  3 alternated rounds). 64 blobs with All lines covers the frame: unchanged.
+- Wall time before (19be531) -> after: Labels None 1080p 0.37 -> 0.30 ms,
+  4K 1.35 -> 1.10; Lines and Labels None 4K 1.38 -> 1.10. **The defaults
+  (labels on) did not move** (1080p 0.37 -> 0.37, 4K 1.37 -> 1.37): the
+  timer query's 0.42 -> 0.38 / 1.38 -> 1.22 did not reproduce. Neither did
+  the setting with every mark and label on (unchanged, as expected when the
+  marks cover the frame).
 
 Not optimised, deliberately: the output-sized coverage buffer (drawing the
 marks straight into the host FBO would save one full-frame clear + read,
-~0.05 ms, but loses the `GL_MAX` overlap handling and Fill Invert would need
-the input in that pass anyway).
+but loses the `GL_MAX` overlap handling and Fill Invert would need the input
+in that pass anyway).
 
 ## Sources
 

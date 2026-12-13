@@ -349,6 +349,7 @@ FFResult LumaHeatPlugin::InitGL( const FFGLViewportStruct* vp )
 	const std::string blurFrag   = kGLSLVersion + LoadShaderFile( "lumaheat_blur.frag" );
 	const std::string motionFrag = kGLSLVersion + LoadShaderFile( "lumaheat_motion.frag" );
 	const std::string outputFrag = kGLSLVersion + LoadShaderFile( "lumaheat_output.frag" );
+	const std::string copyFrag   = kGLSLVersion + LoadShaderFile( "lumaheat_copy.frag" );
 
 	{
 		char buf[ 256 ];
@@ -360,7 +361,8 @@ FFResult LumaHeatPlugin::InitGL( const FFGLViewportStruct* vp )
 
 	if( !blurShader.Compile( vert.c_str(), blurFrag.c_str() ) ||
 	    !motionShader.Compile( vert.c_str(), motionFrag.c_str() ) ||
-	    !outputShader.Compile( vert.c_str(), outputFrag.c_str() ) )
+	    !outputShader.Compile( vert.c_str(), outputFrag.c_str() ) ||
+	    !copyShader.Compile( vert.c_str(), copyFrag.c_str() ) )
 	{
 		FFGLLog::LogToHost( "LumaHeat: InitGL FAILED -- shader compile/link" );
 		DeInitGL();
@@ -422,6 +424,11 @@ FFResult LumaHeatPlugin::InitGL( const FFGLViewportStruct* vp )
 		SetSampler( outputShader, "PaletteTexture", 3 );
 		glUniform1f( outputUniforms.paletteWidth, static_cast< float >( heatmath::kPaletteWidth ) );
 		glUniform1f( outputUniforms.minLevelSpan, heatmath::kMinLevelSpan );
+	}
+	{
+		ScopedShaderBinding bind( copyShader.GetGLID() );
+		SetSampler( copyShader, "InputTexture", 0 );
+		copyMaxUV = copyShader.FindUniform( "MaxUV" );
 	}
 
 	FFGLLog::LogToHost( "LumaHeat: InitGL OK" );
@@ -494,15 +501,12 @@ void LumaHeatPlugin::ReleaseBuffers()
 
 // Only called inside ProcessOpenGL, between HostState's capture and restore.
 //
-// Vsak prehod prepiše vsak teksel cilja (zaslonski pravokotnik, brez
-// mešanja), zato stara vsebina ni nikoli potrebna: glClear pove ploščičnemu
-// GPU, naj je ne nalaga iz pomnilnika. Barva brisanja je za te prehode
-// vseeno katera (gostiteljeva ostane); ClearMotion jo nastavi na 0.
+// Brez glClear pred prehodom: vsak prehod sicer prepiše vsak teksel cilja, a
+// brisanje na tem GPU ni pohitrilo ničesar (wall time, 2026-12-13).
 void LumaHeatPlugin::BindTarget( GLuint framebuffer ) const
 {
 	glBindFramebuffer( GL_FRAMEBUFFER, framebuffer );
 	glViewport( 0, 0, bufferWidth, bufferHeight );
-	glClear( GL_COLOR_BUFFER_BIT );
 }
 
 void LumaHeatPlugin::ClearMotion()
@@ -511,7 +515,10 @@ void LumaHeatPlugin::ClearMotion()
 	glGetFloatv( GL_COLOR_CLEAR_VALUE, savedClear );
 	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 	for( GLuint framebuffer : fboTrail )
-		BindTarget( framebuffer );// BindTarget pobriše, tu z 0
+	{
+		BindTarget( framebuffer );
+		glClear( GL_COLOR_BUFFER_BIT );
+	}
 	glClearColor( savedClear[ 0 ], savedClear[ 1 ], savedClear[ 2 ], savedClear[ 3 ] );
 }
 
@@ -661,6 +668,16 @@ FFResult LumaHeatPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// ---- 4. Output, into whatever the host has bound ----
 	host.Restore();
 	PROFILE_PASS( 3, true );
+	if( bypass )
+	{
+		// Mix 0: kopija vhoda, isti bajti kot mix( vhod, ..., 0 ).
+		ScopedShaderBinding     shaderBinding( copyShader.GetGLID() );
+		ScopedSamplerActivation activate0( 0 );
+		Scoped2DTextureBinding  bind0( input.Handle );
+		glUniform2f( copyMaxUV, maxUV.s, maxUV.t );
+		quad.Draw();
+	}
+	else
 	{
 		ScopedShaderBinding shaderBinding( outputShader.GetGLID() );
 
@@ -720,6 +737,7 @@ FFResult LumaHeatPlugin::DeInitGL()
 	blurShader.FreeGLResources();
 	motionShader.FreeGLResources();
 	outputShader.FreeGLResources();
+	copyShader.FreeGLResources();
 	quad.Release();
 	needReset         = true;
 	previousLumaStale = true;

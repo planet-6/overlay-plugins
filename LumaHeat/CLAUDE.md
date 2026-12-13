@@ -89,7 +89,8 @@ an analytic fit would be an approximation of a palette people recognise by eye.
 - **Half-resolution work from Blur 1.5 px.** The luma, blur, previous frame and
   motion heat run at half resolution when Blur ≥ 1.5; below that everything is
   full resolution so Blur 0 is pixel-sharp (tested). Measured reason: the
-  13-tap blur at full 1080p was ~0.45 ms alone and the defaults ~1.1 ms. Taps per
+  13-tap blur at full 1080p was the largest single cost of the defaults (the
+  GL_TIME_ELAPSED figures were removed: they mis-measure on this GPU). Taps per
   side follow the working texel count (2 at the default Blur 4, max 6). Blur 0
   also skips the vertical pass entirely. Crossing 1.5 px reallocates the
   buffers and so resets motion heat once — only visible with Motion up while
@@ -155,8 +156,9 @@ host state, no GL errors, setters clamp; the BPM log
 (captured through `FFGLLog::SetLogCallback`: with Unit = Beats and no
 `SetBeatInfo`, one "LumaHeat: WARNING Unit is Beats but the host has sent no
 BPM" after 120 frames; the first `SetBeatInfo` logged once as "LumaHeat: bpm N
-from the host (used as N)"); and the benchmark at 1920×1080 and 2048×768 (a
-coarse < 2 ms guard per config, no GL errors, and proof that it ran: every
+from the host (used as N)"); and the GL_TIME_ELAPSED benchmark at 1920×1080,
+2048×768 and 3840×2160 (a coarse < 2 ms guard per config, 8 ms at 4K; the
+query times are not wall time, see Performance; no GL errors, and proof that it ran: every
 `ProcessOpenGL` succeeded, the total GPU time is non-zero, and a frame read
 back after the timing differs from the input). A "LumaHeat: WARNING
 framebuffer incomplete after allocation" log line means a target is unusable
@@ -170,70 +172,84 @@ Rainbow HC, White Hot, Arctic, Lava), `motion_1_moved.png`,
 
 ## Performance
 
-Measured with `tools/run_tests.sh` (M3 Pro), `GL_TIME_ELAPSED` medians of 120
-frames submitted back to back, best of five batches; Arena and other test runs
-were using the same GPU, so absolute figures move ±30 % between runs — compare
-rows of one run, not runs. The before/after A/B below alternated the two
-builds three times (review of 2026-12-02). "CPU" is the render thread's
-submission time per frame from an idle GPU.
+Wall time (2026-12-13), ms per frame on the M3 Pro, submission included: a
+fresh instance per setting, 4 rotating moving 8-bit inputs, blocks of 12
+frames back to back with a glFinish after each block, median of 20 blocks
+after 4 warm-up blocks, median of 5 rounds alternating the builds in separate
+processes. VRAM is Metal's `currentAllocatedSize` after 30 frames minus
+before. **GL_TIME_ELAPSED timer queries mis-measure on this GPU** (Apple's GL
+on Metal: they moved with changes that wall time did not see, e.g. a clear),
+so the suite's own benchmark (`tools/run_tests.sh`, query medians and the
+per-pass `LUMAHEAT_PROFILE` split) is only a coarse guard; benches must use
+wall time with glFinish blocks. The older GL_TIME_ELAPSED tables (review of
+2026-12-02, per-pass split) were removed from this file because they do not
+reproduce.
 
-| Size | Config | GPU before | GPU after | CPU before | CPU after |
-|---|---|---|---|---|---|
-| 1920×1080 | default (Blur 4, Noise 10) | 0.32 | 0.33 | 0.07 | 0.05 |
-| 1920×1080 | default + Motion 100 | 0.41 | 0.41 | 0.06 | 0.11 |
-| 1920×1080 | Blur 0, Noise 10 | **0.40** | **0.11** | 0.05 | 0.04 |
-| 1920×1080 | Blur 0 + Motion 100 | 0.66 | 0.73 | 0.06 | 0.15 |
-| 1920×1080 | max (Blur 32, Noise 100, Motion 100) | 0.48 | 0.48 | 0.13 | 0.09 |
-| 2048×768 | default | 0.20 | 0.23 | 0.08 | 0.08 |
-| 2048×768 | default + Motion 100 | 0.26 | 0.28 | 0.08 | 0.10 |
-| 2048×768 | Blur 0, Noise 10 | **0.26** | **0.07** | 0.09 | 0.03 |
-| 2048×768 | Blur 0 + Motion 100 | 0.47 | 0.48 | 0.15 | 0.08 |
-| 2048×768 | max | 0.33 | 0.33 | 0.08 | 0.10 |
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 |
+|---|---|---|---|
+| Mix 0 (= a plain copy pass) | 0.16 | 0.13 | 0.53 |
+| **default** (Blur 4, Noise 10) | **0.33** | **0.26** | **1.16** |
+| default + Motion 100 | 0.39 | 0.31 | 1.46 |
+| Blur 0, Noise 10 | 0.17 | 0.14 | 0.56 |
+| Blur 0 + Motion 100 | 0.59 | 0.46 | 2.21 |
+| max (Blur 32, Noise 100, Motion 100) | 0.48 | 0.38 | 1.80 |
+| Mix 50 | 0.33 | 0.26 | 1.15 |
+| Mix 0 + Motion 100, Mix 0 + Blur 0 + Motion 100 | 0.16 | 0.13 | 0.53 |
 
-Only the Blur 0 / Motion 0 row moved beyond the noise (no luminance pass, see
-Decisions). Everything else in the review was host-side hygiene whose effect
-is below what this shared GPU can resolve: uniform locations cached at
-`InitGL` (were ~40 `glGetUniformLocation` per frame), sampler units set once,
-one FBO per target instead of re-attaching, host state saved once per frame
-instead of per pass, no trail fetch while Motion is 0.
+VRAM per instance: default 6.4 MB at 1080p, 4.5 at 2048×768, 23.9 at 4K;
+with Motion 8.6 / 6.0 / 31.9; Blur 0 + Motion (full resolution) 31.9 / 24.0 /
+127.5; Blur 0 without Motion and Mix 0 none.
 
-Per pass (from a second batch with a `glFlush` after each pass, which Apple's
-GL needs to attribute time to the right query and which inflates every pass
-a little): at 1080p default the output pass is the largest (~0.2 ms: input,
-luma, palette, noise hashes), the half-resolution luma/blur passes ~0.1 ms
-together, motion ~0.05 ms at half resolution and ~0.2–0.3 ms at full.
+From the 2026-12-02 review (timer-query figures removed): only the
+Blur 0 / Motion 0 path moved clearly (no luminance pass, see Decisions; now
+about one copy pass). The rest was host-side hygiene: uniform locations cached
+at `InitGL` (were ~40 `glGetUniformLocation` per frame), sampler units set
+once, one FBO per target instead of re-attaching, host state saved once per
+frame instead of per pass, no trail fetch while Motion is 0. At the default
+the output pass (input, luma, palette, noise hashes) is the largest pass.
 
 Already right before the review: no `glFinish` / `glReadPixels` / query on the
 render path; the palette texture is built and uploaded once at `InitGL`;
 buffers are allocated only on a size change; the per-pass profiling hook
 (`LUMAHEAT_PROFILE`) exists only in the test build, not in the bundle.
 
-**4K pass (2026-12-13), output byte-identical** (A/B: HEAD and new build alternated in separate processes, 16 moving 4K/1080p frames, every output frame of 8 settings compared byte for byte: identical.)
+**4K pass (2026-12-13)**, re-checked in wall time on 2026-12-13 (9 rounds;
+A = 19be531 before it, HEAD = 179c062, now = this build):
 
-- Every offscreen pass **clears its target first** (`BindTarget`): each
-  overwrites every texel, and the clear spares the tile GPU loading the old
-  contents. 1080p default 0.39 -> 0.30 ms, Blur 0 + Motion 0.63 -> 0.47;
-  4K default 1.32 -> 1.11 (7 alternated rounds), Blur 0 + Motion 2.56 -> 2.12.
-- **Mix 0 returns the input sample at the top of the output shader**
-  (`mix( source, x, 0 )` is `source`), skipping luma, palette and grain:
-  4K 1.21 -> 0.93 ms. (The luma and motion passes still ran at Mix 0 then;
-  since round 2 they stop too, below.)
+| ms per frame | 1080p A | HEAD | now | 4K A | HEAD | now |
+|---|---|---|---|---|---|---|
+| default | 0.327 | 0.329 | 0.327 | 1.145 | 1.169 | 1.147 |
+| Motion 100 | 0.391 | 0.394 | 0.391 | 1.421 | 1.432 | 1.422 |
+| Mix 0 | 0.327 | 0.160 | 0.157 | 1.146 | 0.525 | 0.526 |
+
+- **Clearing every offscreen target first** (`BindTarget`), meant to spare
+  the tile GPU loading the old contents, had **no wall-time effect** (the
+  claimed gains were timer-query artefacts) and was removed on 2026-12-13;
+  `ClearMotion` clears the trails itself again.
+- **Mix 0 used to return the input at the top of the output shader**
+  (`mix( source, x, 0 )` is `source`). That branch made the default path
+  slower: +0.7 % at 1080p, +2.1 % at 4K (+0.025 ms), Motion +0.8 %. Now Mix 0
+  draws a separate copy shader (`shaders/lumaheat_copy.frag`, the same input
+  sample) and the output shader has no branch: default and Motion are back to
+  A, Mix 0 stays at copy cost.
 - **The motion trails are allocated the first time Motion is used**
   (`EnsureTrail`, always followed by `ClearMotion`): at the default Motion 0
-  an instance holds 24 instead of 32 MB at 4K (95 instead of 127 MB below
-  Blur 1.5 px).
-- Isolated-frame CPU +0.04 ms (driver clear setup after a glFinish), back to
-  back unchanged.
+  an instance holds 6.4 instead of 8.6 MB at 1080p, 23.9 instead of 31.9 MB at
+  4K (Blur 0 + Motion: 127.5 MB at 4K).
+- Output of this build byte-identical to HEAD (in-memory FNV hash over every
+  output frame of parameter sequences in 10-frame segments, including Motion,
+  Blur 0 / 1 / 8, Mix 0 -> 50 and Mix 0 + Motion -> 100, at 1920×1080 and
+  1283×721).
 
 Deliberately not optimised:
 - **Blur 0 + Motion** keeps its luma and motion passes at full resolution
-  (the dearest case, ~0.5–0.7 ms at 1080p). Half-resolution heat would soften
-  the heat's edges on a picture the user asked to be sharp — a look change.
-  Fusing luma and motion into one MRT pass would save ~0.1 ms in a non-default
-  setting for real complexity.
+  (the dearest case: 0.59 ms at 1080p, 2.21 at 4K). Half-resolution heat
+  would soften the heat's edges on a picture the user asked to be sharp — a
+  look change. Fusing luma and motion into one MRT pass would save one pass in
+  a non-default setting for real complexity.
 - **One 2D blur pass instead of two separable ones** was tried for small
   kernels (Blur ≤ 4: 25 taps in one pass instead of 5 + 5) and measured
-  *slower* (default 0.25 → 0.42 ms). Reverted.
+  *slower* (by GL_TIME_ELAPSED, figures removed). Reverted.
 - **Quarter resolution from a larger Blur** would cut the blur further but
   softens the image beyond what Blur asks for — a look change.
 - The value noise's 5 hashes per pixel: only paid with Noise > 0, and the
@@ -244,32 +260,32 @@ Look: unchanged. Every PNG snapshot is byte-identical before/after except
 1.2 % of channels: the luminance now comes from the input at full precision
 instead of through a half-float buffer.
 
-**Round 2 (2026-12-13)** (A/B against HEAD, alternated 5 rounds at 1080p
-and 6 at 4K; GPU ms, medians):
+**Round 2 (2026-12-13)** (wall time, HEAD before round 2 = e79cc7d vs now,
+ms per frame):
 
 | | 1080p HEAD | 1080p now | 4K HEAD | 4K now |
 |---|---|---|---|---|
-| Mix 0 | 0.28 | 0.22 | 0.91 | 0.58 |
-| Mix 0 + Motion 100 | 0.34 | 0.21 | 1.08 | 0.58 |
-| Mix 0 + Blur 0 + Motion 100 | 0.37 | 0.21 | 1.66 | 0.58 |
+| Mix 0 | 0.30 | 0.16 | 1.05 | 0.53 |
+| Mix 0 + Motion 100 | 0.35 | 0.16 | 1.26 | 0.53 |
+| Mix 0 + Blur 0 + Motion 100 | 0.49 | 0.16 | 1.82 | 0.53 |
 | defaults, Motion, Mix 50 | | same | | same |
 
 - **Mix 0 does no work** (like Difference, Datamosh and Film): no luma, blur
-  or motion pass, only the output pass, which returns the input. Isolated-
-  frame CPU 0.08 -> 0.01 ms. The stored luminance is marked stale and the
-  heat trail is cleared when Mix comes back, so the heat starts fresh: a move
-  made while Mix was 0 leaves no heat (HEAD kept tracking it). Output
-  bit-identical to HEAD in every setting except a Mix 0 -> 100 step with
-  Motion on, which differs (no carried-over heat) until the two heats meet
-  again (16 frames in the A/B scene, default 1 s decay); the grain seed keeps counting
-  through Mix 0, so without Motion even that step is identical.
+  or motion pass, only the output pass, which returns the input (since the
+  4K-pass fix above, through the copy shader). Mix 0 holds no VRAM. The stored
+  luminance is marked stale and the heat trail is cleared when Mix comes
+  back, so the heat starts fresh: a move made while Mix was 0 leaves no heat
+  (HEAD kept tracking it). Output bit-identical to HEAD in every setting
+  except a Mix 0 -> 100 step with Motion on, which differs (no carried-over
+  heat) until the two heats meet again (16 frames in the A/B scene, default
+  1 s decay); the grain seed keeps counting through Mix 0, so without Motion
+  even that step is identical.
 - **Tried and dropped: clearing the host's target before the output pass**
   (viewport-limited, only when provably lossless). A `GL_TIME_ELAPSED` A/B
-  showed ~0.12-0.14 ms less on Mix 0 / bypass paths, but wall time with no
-  timer query (clear toggled every other frame in one process, glFinish,
-  1000+ frames per case) did not improve on any path at 1080p or 4K
-  (isolated frames within +-0.01 ms; back-to-back Mix 0 frames 0.01 ms
-  slower at 4K): the timer query, not the GPU, was what the clear changed.
+  suggested a gain on Mix 0 / bypass paths, but wall time with no timer query
+  (clear toggled every other frame in one process, glFinish, 1000+ frames per
+  case) did not improve on any path at 1080p or 4K: the timer query, not the
+  GPU, was what the clear changed.
 
 ## Overlap with Arena
 

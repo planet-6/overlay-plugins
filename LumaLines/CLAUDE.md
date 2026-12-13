@@ -150,57 +150,62 @@ and of the numeric cases (`t*.png`) land in `build/tests/`.
 
 ## Performance
 
-What a host pays per frame (M3 Pro). `tools/bench.sh` builds
-`tools/bench_lumalines.cpp` with Release flags and runs the plugin the way a
-host does — frames back to back, the GPU kept busy, one `GL_TIME_ELAPSED`
-query per frame read after the batch. `tools/bench.sh <dir>` links the
-`src/` and `shaders/` of another folder instead, for before/after. Numbers are
-the **best of four alternating rounds**: the machine was shared with Resolume
-and other test runs, which moved single runs by up to 2×, so the minimum is
-the honest comparison and the median is in brackets.
+**Wall time (2026-12-13), the authoritative numbers.** Measured with a
+separate wall-time bench (not in the repo): a fresh instance per setting, 4
+rotating moving 8-bit inputs (gradient bands with a bright moving disc and a
+dark corner), blocks of 12 frames back to back with `glFinish` after each
+block, median of 20 blocks after 4 warm-up blocks, median of 5 rounds
+alternating builds in separate processes. ms per frame on the M3 Pro,
+submission included; a plain copy pass is 0.16 ms at 1080p, 0.13 at
+2048×768, 0.53 at 4K. VRAM = Metal `currentAllocatedSize` after 30 frames
+minus before.
 
-| GPU ms / frame | 1920×1080 before → after | 2048×768 before → after | 1536×1024 before → after |
-|---|---|---|---|
-| default (100 lines, Hide, Glow 30) | 2.76 → **1.00** (1.40) | 1.52 → **0.98** (1.04) | 1.68 → **0.80** (0.90) |
-| 240 lines | 3.84 → **1.58** (1.95) | 2.95 → **1.40** (1.51) | 2.70 → **1.29** (1.35) |
-| 480 lines | 5.24 → **2.41** (2.88) | 4.92 → **2.35** (2.40) | 4.68 → **1.91** (1.96) |
-| 480 lines, Show | 3.06 → **1.47** (1.60) | 3.47 → **1.38** (1.39) | 3.75 → **1.18** (1.26) |
-| default, Glow 0 | 1.67 → **0.86** (0.88) | 1.37 → **0.72** (0.82) | 1.60 → **0.69** (0.73) |
-| default, Mix 0 | 2.13 → **0.21** (0.26) | 1.91 → **0.13** (0.15) | 2.17 → **0.13** (0.16) |
+| ms per frame | 1920×1080 | 2048×768 | 3840×2160 | VRAM 1080p / 4K |
+|---|---|---|---|---|
+| **default (100 lines, Hide, Glow 30)** | **0.74** | **0.65** | **2.10** | 17.2 / 65.5 MB |
+| 240 lines | 1.15 | 1.04 | 2.65 | 18.2 / 66.5 MB |
+| 480 lines | 1.82 | 1.71 | 3.71 | 19.8 / 68.3 MB |
+| 480 lines, Show | 1.13 | 1.07 | 2.39 | 15.7 / 51.8 MB |
+| default, Glow 0 | 0.60 | 0.54 | 1.54 | 15.1 / 57.5 MB |
+| default, Mix 0 | 0.16 | 0.13 | 0.53 | 10.1 / 39.9 MB |
+
+**GL_TIME_ELAPSED timer queries mis-measure on this GPU** (Apple's GL over
+Metal): figures from them did not reproduce in wall time, so the earlier
+GPU-timer tables and per-pass splits were removed. `tools/bench.sh` (Release
+flags, one `GL_TIME_ELAPSED` query per frame; `tools/bench.sh <dir>` links
+another folder's `src/` and `shaders/` for before/after) and the
+`LUMALINES_PROFILE` per-pass queries of `run_tests.sh` still print timer
+figures; treat them as a coarse guard only (the Release bundle has no query
+code, checked with `nm`). Benches must use wall time with `glFinish` blocks.
 
 CPU time of the call (GPU drained first, so only driver work is timed):
-0.2–0.3 ms before and after, 0.1 ms at Mix 0. It is the driver's submission
-cost, not ours: the ~30 `glGet*` of `GLStateGuard` read client-side cached
-state (no GPU round trip on macOS GL), and the whole Mix 0 call including the
-guard is 0.1 ms.
+0.2-0.3 ms, 0.1 ms at Mix 0. It is the driver's submission cost, not ours:
+the ~30 `glGet*` of `GLStateGuard` read client-side cached state (no GPU round
+trip on macOS GL), and the whole Mix 0 call including the guard is 0.1 ms.
 
-Per pass (`run_tests.sh` defines `LUMALINES_PROFILE`, which wraps each pass in
-a query and reads it back — a stall, so test builds only; the Release bundle
-has no query code, checked with `nm`): at 480 lines 1080p the skirts are the
-largest pass (~0.5–0.6 ms, was ~1.05), then the lines (~0.35, was ~0.65), the
-map (~0.3), the output (~0.2), the glow (~0.05–0.09). The map's ~0.3 ms is
-mostly the cost of starting a render pass from an idle GPU in that stalling
-mode, not its taps.
-
-What changed for the numbers above, look unchanged (all 221 checks green,
-snapshots compared by eye): triangle strip instead of triangles; skirts
-nearest first; adaptive map taps; one FBO per target; uniform locations
-looked up once at InitGL (FFGLShader::Set did 37 `glGetUniformLocation` a
-frame) and constant uniforms set once; Mix 0 skips everything but the output
-pass; depth not cleared when Show.
+The 2026-12-02 review (look unchanged, all 221 checks green then, snapshots
+compared by eye) roughly halved the default and 480-line cost and made Mix 0 a
+plain copy, by `GL_TIME_ELAPSED`; the old build was not re-measured in wall
+time. What changed: triangle strip instead of triangles; skirts nearest first;
+adaptive map taps; one FBO per target; uniform locations looked up once at
+InitGL (FFGLShader::Set did 37 `glGetUniformLocation` a frame) and constant
+uniforms set once; Mix 0 skips everything but the output pass; depth not
+cleared when Show. At 480 lines the skirts are the largest pass.
 
 **4K pass (2026-12-13), output bit-identical** (57 scenario outputs at
 1920×1080, 3840×2160 and 2048×768 and all 13 test snapshots compared byte for
 byte against the previous build). At 4K every pass is memory- or
-latency-bound (1080p mostly fits in the GPU's cache, so 4K costs ~3.5×, not
-4×). GPU ms, median of 3 alternating rounds, before → after:
-3840×2160 default 2.79 → 1.99, Glow 0 2.23 → 1.42, 240 lines 3.11 → 2.55,
-480 lines 4.23 → 3.71, 480 Show 2.82 → 2.25, Mix 0 0.68 → 0.44;
-1920×1080 default 0.77 → 0.64, 480 lines 1.83 → 1.71, Mix 0 0.14 → 0.05.
-VRAM at 4K 84 → 67 MB (1080p 21 → 17 MB).
+latency-bound (1080p mostly fits in the GPU's cache, so 4K costs ~2.8× in
+wall time, not 4×). Wall time before (19be531) -> after:
+3840×2160 default 2.83 -> 2.10, Glow 0 2.28 -> 1.54, 240 lines 3.19 -> 2.65,
+480 lines 4.29 -> 3.71, 480 Show 2.93 -> 2.39, Mix 0 0.78 -> 0.53;
+1920×1080 default 0.88 -> 0.74, 480 lines 1.93 -> 1.82, Mix 0 0.22 -> 0.16.
+VRAM at 4K 81.5 -> 65.5 MB at the default, 84.2 -> 51.8 MB at 480 Show
+(1080p 21.2 -> 17.2 MB). The gains are real in wall time, a little smaller
+than the timer query showed.
 
-- **Map taps issued together.** At 4K the map pass was ~0.9 ms of waiting on
-  one fetch after another. For each TapsV the CPU sends (2..5) a loop with a
+- **Map taps issued together.** At 4K the map pass spent most of its time
+  waiting on one fetch after another. For each TapsV the CPU sends (2..5) a loop with a
   constant bound fetches a column's taps into an array, then sums them in the
   general loop's order. `precise` on the tap positions and the sum pins the
   arithmetic, so the paths agree by the GLSL spec, not by luck of today's
@@ -230,8 +235,8 @@ Deliberately **not** optimised:
 - **One vertex per two output pixels.** Coarser shows as straight facets on
   steep edges with Smoothing 0; "invisible" vertices (behind a ridge) are only
   known after the depth pass.
-- **RGBA8 lines, full-resolution output pass**: each is under
-  0.1 ms at 1080p and both are needed for the look.
+- **RGBA8 lines, full-resolution output pass**: each is a small part of
+  the frame and both are needed for the look.
 - **`GLStateGuard`'s full save/restore**: measured negligible, and Arena runs
   other effects after us in the same context.
 

@@ -101,16 +101,11 @@ private:
 		GLint grainSigma, grainSize, grainColor, grainSeed, mix;
 	} outputLoc = {};
 
-	// En FBO na nabor ciljev, teksture pripete ob alokaciji. Prehod svetlih
-	// delov: highlightFbo[ n ] = trail[ n ], afterimage, down[ 0 ] na
-	// izhodih 0..2 (Trails in Glow/Halation); trailsOnlyFbo[ n ] le prva dva;
-	// bloomOnlyFbo le down[ 0 ] na izhodu 2. trailClearFbo[ n ] = trail[ n ].
-	GLuint                highlightFbo[ 2 ]  = { 0, 0 };
-	GLuint                trailsOnlyFbo[ 2 ] = { 0, 0 };
-	GLuint                trailClearFbo[ 2 ] = { 0, 0 };
-	GLuint                bloomOnlyFbo       = 0;
-	std::vector< GLuint > downFbo;// downFbo[ k ] za k >= 1
-	std::vector< GLuint > upFbo;  // upFbo[ k ], kjer up[ k ] obstaja
+	// En FBO, Target() pripne teksture prehoda. Stalni FBO na nabor ciljev
+	// (poskus 2026-12-13) ni pohitril ničesar, pripenjanje vseh tekstur ob
+	// alokaciji pa je zasedlo pomnilnik piramide tudi brez Glow in Halation
+	// (+2 MB pri 1080p, +7 MB pri 4K).
+	GLuint fbo        = 0;
 	GLuint trail[ 2 ] = { 0, 0 };// ping-pong, half resolution, RGBA16F: an 8-bit trail stalls when x * 0.97 rounds back to x
 	// Kar sled pokaže čez to sličico: max( sled - ta sličica, 0 ), pol ločljivosti.
 	// Izhodni prehod tako bere eno teksturo namesto dveh (sledi in te sličice).
