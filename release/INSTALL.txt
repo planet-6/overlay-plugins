@@ -1,0 +1,76 @@
+P6 Overlay effects for Resolume Arena - installation
+====================================================
+
+Requirements
+- A Mac with Apple Silicon or Intel, macOS 11 Big Sur or later
+  (built universal, tested on macOS 26 with Apple Silicon).
+- Resolume Arena or Avenue 7 (FFGL 2 effects).
+
+The effects go into the plugin folder Resolume creates in your Documents:
+
+    ~/Documents/Resolume Arena/Extra Effects     (Arena)
+    ~/Documents/Resolume Avenue/Extra Effects    (Avenue)
+
+To use a different folder, add it in Resolume's Preferences, Video tab, as
+an extra plugin folder.
+
+Quit Resolume first.
+
+
+A. Easy way: Install.command
+----------------------------
+Double-click Install.command in this folder. It copies every P6 Overlay
+bundle next to it into each of the folders above that exists (if neither
+does, it creates the Arena one), moves an older copy of the same
+effect to the Trash, removes the download quarantine and checks each
+signature. Then start Arena.
+
+macOS may refuse to open Install.command because it is "from an
+unidentified developer" (it is not notarized). Then:
+- Open System Settings > Privacy & Security, scroll down and click
+  "Open Anyway" next to the message about Install.command, then confirm.
+  (macOS 15 and later only offer this route.)
+- On older macOS: Control-click (right-click) Install.command > Open > Open.
+- Or open Terminal, type "bash " (with a space), drag Install.command into
+  the window and press Return.
+Terminal may ask for access to the Documents folder: allow it, the
+effects are installed there.
+
+
+B. Manual way
+-------------
+1. Quit Resolume. Copy the .bundle files from this folder into
+   ~/Documents/Resolume Arena/Extra Effects
+   (Avenue: ~/Documents/Resolume Avenue/Extra Effects)
+   Copying only some of them is fine: each effect is independent.
+
+2. Remove the download quarantine. The bundles are ad-hoc signed, not
+   notarized by Apple, and macOS will not load quarantined downloads into
+   Arena. In Terminal, run this one line ("No such file" for an effect you
+   did not copy is harmless; for Avenue write Resolume\ Avenue):
+
+       xattr -dr com.apple.quarantine ~/Documents/Resolume\ Arena/Extra\ Effects/{BlobTrack,Datamosh,Difference,Displace,Film,LumaHeat,LumaLines,LumaPoints,Painting,PixelSort,SlitScan}.bundle
+
+
+Then
+----
+Start Arena. The effects are under Effects, named "P6 Overlay ...":
+Diff, Film, Fluid, Slit, Heat, Paint, Lines, Point, Mosh, Sort, Blobs.
+Drag one onto a clip, layer, group or the composition.
+
+Updating: quit Resolume and run the new Install.command (or copy the new
+bundles and repeat step B2). Compositions keep their settings: Arena stores
+the effects by a fixed ID.
+
+Uninstalling: quit Resolume and move these bundles from
+~/Documents/Resolume Arena/Extra Effects (and/or the Avenue folder) to the
+Trash:
+BlobTrack, Datamosh, Difference, Displace, Film, LumaHeat, LumaLines,
+LumaPoints, Painting, PixelSort, SlitScan (.bundle).
+
+Problems: Arena's log file, ~/Library/Logs/Resolume Arena/Resolume Arena log.txt,
+has a line from each effect when it loads, and a WARNING or FAILED line from
+the effect if something is wrong.
+
+User guide: USER-GUIDE.md next to this file.
+Source and issues: https://github.com/planet-6/overlay-plugins

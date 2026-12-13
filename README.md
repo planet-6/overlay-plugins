@@ -22,13 +22,41 @@ picture under it.
 Resolume stores an effect in a composition by its 4-character ID, never its
 name, so the IDs above never change.
 
-## Requirements
+## Download and use
 
-- **macOS**, **Xcode Command Line Tools** (`xcode-select --install`),
-  **CMake 3.21+** (`brew install cmake`)
-- **Resolume Arena** (or Avenue)
+Ready-made bundles (universal: Apple Silicon and Intel, macOS 11 or later) are
+on the **[latest release](https://github.com/planet-6/overlay-plugins/releases/latest)**:
+`P6-Overlay-<version>-macOS.zip` has all eleven, the other zips one effect each.
 
-## Building
+1. Quit Resolume. Unzip the download and double-click **`Install.command`**.
+   It copies the bundles into `~/Documents/Resolume Arena/Extra Effects/` and
+   `~/Documents/Resolume Avenue/Extra Effects/`, whichever exist (the Arena
+   one is created if neither does), moves older copies to the
+   Trash, removes the download quarantine and checks the signatures. If macOS
+   blocks it as "from an unidentified developer": *System Settings → Privacy
+   & Security → Open Anyway* (on macOS 14 and earlier also Control-click >
+   Open). Allow Terminal to access the Documents folder if asked.
+2. Or by hand: copy the `.bundle` files into
+   `~/Documents/Resolume Arena/Extra Effects/` (Avenue: `Resolume Avenue`)
+   and remove the quarantine.
+   The bundles are ad-hoc signed, **not notarized**, so macOS refuses to load
+   them into Arena until you run (in Terminal; "No such file" for an effect
+   you did not copy is harmless):
+
+   ```sh
+   xattr -dr com.apple.quarantine ~/Documents/Resolume\ Arena/Extra\ Effects/{BlobTrack,Datamosh,Difference,Displace,Film,LumaHeat,LumaLines,LumaPoints,Painting,PixelSort,SlitScan}.bundle
+   ```
+
+3. Start Arena. The effects are under **Effects** as "P6 Overlay ...".
+   Another plugin folder can be added in Resolume's Preferences (Video).
+
+Each zip also has `INSTALL.txt` (including uninstalling) and a `USER-GUIDE.md`
+(the "Using the effects" part below).
+
+## Build from source and develop
+
+Requirements: **macOS**, **Xcode Command Line Tools** (`xcode-select --install`),
+**CMake 3.21+** (`brew install cmake`) and Resolume Arena (or Avenue).
 
 Clone with submodules (the FFGL SDK comes in that way):
 
@@ -55,13 +83,16 @@ for p in Difference Film Displace SlitScan LumaHeat Painting LumaLines \
 done
 ```
 
-Builds are Release (`-O3`) unless you pass `-DCMAKE_BUILD_TYPE=Debug`.
-`install_dev` **symlinks** the bundle into `~/Documents/Resolume/Extra Effects/`,
-so a rebuild is live without reinstalling. In Arena: *Preferences → Video →
-rescan effects*, or restart Arena.
+Builds are Release (`-O3`) for the Mac you build on, unless you pass
+`-DCMAKE_BUILD_TYPE=Debug`, and every build ad-hoc signs the whole bundle
+(Arena refuses a bundle with only the linker's signature). `install_dev` (`scripts/install_dev.sh`)
+**symlinks** the bundle into `~/Documents/Resolume/Extra Effects/` (add that
+folder in Arena's Preferences once), so a rebuild is live without reinstalling. In Arena: *Preferences → Video → rescan
+effects*, or restart Arena.
 
-Shaders are read **from disk when an effect instance loads**. After editing a
-`.frag`, remove and re-add the effect (or restart Arena); no rebuild needed.
+A development build reads its shaders **from the source folder when an effect
+instance loads**. After editing a `.frag`, remove and re-add the effect (or
+restart Arena); no rebuild needed.
 
 Every effect has an offscreen test suite that runs the real plugin and its
 shaders with no Resolume and no window, and writes PNG snapshots to
@@ -70,6 +101,25 @@ shaders with no Resolume and no window, and writes PNG snapshots to
 ```sh
 Difference/tools/run_tests.sh
 ```
+
+### Making a release
+
+```sh
+scripts/make_release.sh v1.0.0      # --skip-tests skips the suites
+```
+
+refuses a working tree with uncommitted changes (unless `--allow-dirty`) and
+builds every effect again in its own `<Effect>/build-release/` (the dev
+bundles in `build/` that Arena loads through symlinks are not rebuilt; the
+test suites still write to `build/tests/`): universal arm64 + x86_64,
+macOS 11+, shaders copied into the bundle (`-DP6_RELEASE_BUNDLE=ON`), version
+in `Info.plist`. It ad-hoc signs and verifies each bundle (`lipo`,
+`codesign --verify --deep --strict`), loads and renders it in a small host
+(`scripts/bundle_smoke.cpp`), runs the test suites one after another, and
+writes the zips (bundles, `release/Install.command`, `release/INSTALL.txt`
+and a `USER-GUIDE.md` cut from this README), `SHA256SUMS` and
+`RELEASE_NOTES.md` (from `release/notes/<version>.md`) to `dist/<version>/`. Tagging and publishing the
+GitHub release stay manual.
 
 ## Using the effects
 
@@ -294,7 +344,8 @@ LumaHeat/ Painting/ LumaLines/ LumaPoints/   projects, each
 Datamosh/ PixelSort/ BlobTrack/
   src/  shaders/  tools/  CMakeLists.txt  CLAUDE.md
 vendor/ffgl/                                 FFGL SDK (submodule)
-cmake/Info.plist.in   scripts/install_dev.sh shared tooling
+cmake/Info.plist.in   scripts/                shared tooling
+release/                                     Install.command, INSTALL.txt, notes
 ```
 
 Each effect's `CLAUDE.md` holds the reasoning behind it, the traps found on the

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <dlfcn.h>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -64,10 +65,32 @@ constexpr int kAgeTableUnit  = 1;
 constexpr int kSlotTableUnit = 2;
 constexpr int kRingUnitBase  = 3;
 
+// Mapa s shaderji. Razvojna gradnja bere izvorno mapo (SLITSCAN_SHADER_DIR),
+// da se urejen shader pokaže brez ponovne gradnje. Izdajni bundle
+// (P6_SHADERS_IN_BUNDLE) ima shaderje v Contents/Resources/shaders: pot
+// najde prek lastne izvršljive datoteke, kjerkoli bundle leži.
+std::string ShaderDir()
+{
+#ifdef P6_SHADERS_IN_BUNDLE
+	Dl_info info{};
+	if( dladdr( reinterpret_cast< const void* >( &ShaderDir ), &info ) == 0 || info.dli_fname == nullptr )
+		return std::string();
+	// dli_fname je .../X.bundle/Contents/MacOS/X: dve mapi navzgor je Contents.
+	const std::string      binary   = info.dli_fname;
+	const std::size_t      macos    = binary.rfind( '/' );
+	const std::size_t      contents = ( macos == std::string::npos || macos == 0 ) ? std::string::npos : binary.rfind( '/', macos - 1 );
+	if( contents == std::string::npos )
+		return std::string();
+	return binary.substr( 0, contents ) + "/Resources/shaders";
+#else
+	return SLITSCAN_SHADER_DIR;
+#endif
+}
+
 std::string LoadShaderFile( const char* filename )
 {
 	std::ostringstream path;
-	path << SLITSCAN_SHADER_DIR << "/" << filename;
+	path << ShaderDir() << "/" << filename;
 	std::ifstream      file( path.str() );
 	std::ostringstream contents;
 	contents << file.rdbuf();
