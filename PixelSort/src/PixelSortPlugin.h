@@ -42,6 +42,12 @@ public:
 	int       AllocationsForTests() const { return allocations; }
 	bool        ParamVisibleForTests( unsigned int index );
 	std::string ParamLabelForTests( unsigned int index );
+	// Testni kavelj: lokacija uniforme (indeks imena v kUniformNames), ki jo je
+	// program shranil ob InitGL. Programi po vrsti: 0 key, 1 walls, 2 init,
+	// 3 merge, 4 reseed, 5 step, 6 output, 7 copy. -2 za neveljaven indeks.
+	static constexpr int kProgramsForTests = 8;
+	GLint                UniformLocationForTests( int program, int uniform ) const;
+	static const char*   UniformNameForTests( int uniform );// nullptr za indeksom zadnje
 
 	static constexpr int kPasses = 7;// pass groups, for PIXELSORT_PROFILE
 
@@ -99,6 +105,7 @@ private:
 		bool   Compile( const std::string& vert, const std::string& frag );
 		void   Free();
 		GLuint Id() const { return shader.GetGLID(); }
+		GLint  Location( Uniform u ) const { return location[ u ]; }// za testni kavelj
 		void   Sampler( const char* name, int unit );// only at InitGL
 		void   Set( Uniform u, int value ) const { glUniform1i( location[ u ], value ); }
 		void   Set( Uniform u, float value ) const { glUniform1f( location[ u ], value ); }

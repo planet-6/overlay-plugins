@@ -783,6 +783,25 @@ static void TestPlugin()
 	}
 	const int W = h.W, H = h.H;
 
+	// -- Vsaka lokacija uniforme, shranjena ob InitGL, je veljavna (ni -1) --
+	// -1 bi pomenil, da glUniform tiho ne naredi nic. Namenoma neuporabljenih
+	// imen ni; ce se kdaj pojavi, ga dodaj v kUnused z razlogom.
+	{
+		const std::vector< std::string > kUnused = {};
+		int                              missing = 0;
+		for( const auto& u : h.plugin.UniformLocationsForTests() )
+		{
+			const std::string key = std::string( u.shader ) + "/" + u.name;
+			if( u.location < 0 && std::find( kUnused.begin(), kUnused.end(), key ) == kUnused.end() )
+			{
+				std::printf( "  uniform %s: location -1\n", key.c_str() );
+				++missing;
+			}
+		}
+		CHECK( missing == 0 );
+		CHECK( h.plugin.UniformLocationsForTests().size() == 40 );
+	}
+
 	// -- The default look renders, opaque, with nothing left undrawn --
 	const Picture face = FacePicture( W, H );
 	CHECK( h.Frame( face ) );
@@ -1026,6 +1045,18 @@ static void TestPlugin()
 		h.Set( P_TINT_BRI, 1.0f );
 		h.Frame( grey );
 		CHECK( h.At( 170, 90, 1 ) > 0.98f && h.At( 170, 90, 0 ) < 0.02f && h.At( 170, 90, 2 ) < 0.02f );
+		// Tint Alpha 50 %: premultipliciran odtenek s polovicno pokritostjo. Na
+		// crnem ozadju pol zelene, na prozornem tudi alfa pol.
+		h.Set( P_TINT_ALPHA, 0.5f );
+		CHECK( h.Frame( grey ) );
+		CHECK_NEAR( h.At( 170, 90, 1 ), 0.5, 0.02 );
+		CHECK( h.At( 170, 90, 0 ) < 0.02f );
+		h.Set( P_BACKGROUND, 2.0f );
+		CHECK( h.Frame( grey ) );
+		CHECK_NEAR( h.At( 170, 90, 3 ), 0.5, 0.02 );
+		CHECK_NEAR( h.At( 170, 90, 1 ), 0.5, 0.02 );
+		h.Set( P_BACKGROUND, 0.0f );
+		h.Set( P_TINT_ALPHA, 1.0f );
 		// Clip background at 50 %: the clip between the points.
 		h.Set( P_BACKGROUND, 1.0f );
 		h.Set( P_CLIP_LEVEL, 50.0f );
@@ -1328,8 +1359,10 @@ static void Snapshots()
 // ---------------------------------------------------------------------------
 static void TimingAt( int w, int hgt )
 {
-	Harness h( w, hgt );
-	if( !h.Init() )
+	Harness    h( w, hgt );
+	const bool inited = h.Init();
+	CHECK( inited );// brez tega bi meritev tiho izostala
+	if( !inited )
 		return;
 	const Picture face = FacePicture( h.W, h.H );
 	h.Upload( face );
@@ -1358,6 +1391,10 @@ static void TimingAt( int w, int hgt )
 	const int        frames = 40, rounds = 5;
 	std::vector< GLuint > queries( frames );
 	glGenQueries( frames, queries.data() );
+	// Vsak ProcessOpenGL mora uspeti (cas neuspelega klica ni cas efekta), in
+	// privzete nastavitve (configs[ 1 ]) morajo dati izhod, ki ni vhod.
+	bool ok           = true;
+	bool defaultsSeen = false, defaultsChanged = false;
 	for( int round = 0; round < rounds; ++round )
 		for( Config& c : configs )
 		{
@@ -1368,17 +1405,25 @@ static void TimingAt( int w, int hgt )
 			glBindFramebuffer( GL_FRAMEBUFFER, h.hostFbo );
 			glViewport( 0, 0, w, hgt );
 			for( int i = 0; i < 5; ++i )
-				h.plugin.ProcessOpenGL( &gl );
+				ok = h.plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && ok;
 			glFinish();
 			const auto t0 = std::chrono::steady_clock::now();
 			for( int i = 0; i < frames; ++i )
 			{
 				glBeginQuery( GL_TIME_ELAPSED, queries[ i ] );
-				h.plugin.ProcessOpenGL( &gl );
+				ok = h.plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && ok;
 				h.now += 1.0 / 60.0;
 				glEndQuery( GL_TIME_ELAPSED );
 			}
 			glFinish();
+			if( &c == &configs[ 1 ] && round == rounds - 1 )
+			{
+				std::vector< std::uint8_t > out( static_cast< size_t >( w ) * hgt * 4 );
+				glBindFramebuffer( GL_FRAMEBUFFER, h.hostFbo );
+				glReadPixels( 0, 0, w, hgt, GL_RGBA, GL_UNSIGNED_BYTE, out.data() );
+				defaultsSeen    = true;
+				defaultsChanged = out != h.uploaded;
+			}
 			c.wall.push_back( std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - t0 ).count() / frames );
 			for( int i = 0; i < frames; ++i )
 			{
@@ -1388,6 +1433,8 @@ static void TimingAt( int w, int hgt )
 			}
 		}
 	glDeleteQueries( frames, queries.data() );
+	CHECK( ok );
+	CHECK( defaultsSeen && defaultsChanged );
 
 	auto pct = []( std::vector< double > v, double q ) {
 		std::sort( v.begin(), v.end() );
@@ -1406,13 +1453,15 @@ static void TimingAt( int w, int hgt )
 		h.plugin.SetFloatParameter( i, defaults.GetFloatParameter( i ) );
 	std::vector< double > pass[ LumaPointsPlugin::kProfilePassCount ];
 	h.plugin.profilePasses = true;
+	bool profileOk         = true;
 	for( int i = 0; i < 30; ++i )
 	{
-		h.plugin.ProcessOpenGL( &gl );
+		profileOk = h.plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && profileOk;
 		for( int p = 0; p < LumaPointsPlugin::kProfilePassCount; ++p )
 			pass[ p ].push_back( h.plugin.passMs[ p ] );
 	}
 	h.plugin.profilePasses = false;
+	CHECK( profileOk );
 	std::printf( "    per pass at defaults (median): map %.3f  points %.3f  glow %.3f  output %.3f\n",
 	             pct( pass[ 0 ], 0.5 ), pct( pass[ 1 ], 0.5 ), pct( pass[ 2 ], 0.5 ), pct( pass[ 3 ], 0.5 ) );
 #endif

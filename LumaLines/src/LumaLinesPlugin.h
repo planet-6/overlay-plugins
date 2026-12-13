@@ -1,6 +1,8 @@
 #pragma once
 #include <FFGLSDK.h>
 
+#include <vector>
+
 // P6 Overlay Lines: the Rutt/Etra scan-processor look. The picture is redrawn as
 // horizontal scan lines, each lifted up by the brightness under it, the whole
 // raster seen tilted back in a slight perspective -- with the far lines hidden
@@ -31,6 +33,16 @@ public:
 	// Overridden purely to be failure-proof: FF_FAIL from any setter makes the
 	// SDK delete the instance before InitGL ever runs, with nothing logged.
 	FFResult SetTextParameter( unsigned int index, const char* value ) override;
+
+	// Testni kavelj za tools/test_lumalines.cpp: vse lokacije uniform,
+	// shranjene ob InitGL (senclnik, ime, lokacija). V Areni se ne uporablja.
+	struct UniformForTests
+	{
+		const char* shader;
+		const char* name;
+		GLint       location;
+	};
+	std::vector< UniformForTests > UniformLocationsForTests() const;
 
 #ifdef LUMALINES_PROFILE
 	// Test-only GPU timing per pass (tools/run_tests.sh defines the macro; the

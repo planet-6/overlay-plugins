@@ -18,6 +18,19 @@
 
 namespace
 {
+// Stevec napak: bench konca z nenicelno kodo, ce InitGL ali kateri koli
+// ProcessOpenGL ne uspe ali ce privzeti izhod ni drugacen od vhoda, da
+// cas neuspele poti nikoli ne izgleda kot cas efekta.
+int failures = 0;
+
+void Check( bool ok, const char* what, int w, int h )
+{
+	if( ok )
+		return;
+	std::printf( "FAIL %dx%d: %s\n", w, h, what );
+	++failures;
+}
+
 double Median( std::vector< double > v )
 {
 	std::sort( v.begin(), v.end() );
@@ -68,7 +81,13 @@ void Bench( int w, int h )
 	LumaLinesPlugin    plugin;
 	FFGLViewportStruct vp = { 0, 0, static_cast< FFUInt32 >( w ), static_cast< FFUInt32 >( h ) };
 	if( plugin.InitGL( &vp ) != FF_SUCCESS )
+	{
+		Check( false, "InitGL", w, h );
+		glDeleteFramebuffers( 1, &fbo );
+		glDeleteTextures( 1, &inputTex );
+		glDeleteTextures( 1, &outTex );
 		return;
+	}
 
 	FFGLTextureStruct   tex  = { static_cast< FFUInt32 >( w ), static_cast< FFUInt32 >( h ), static_cast< FFUInt32 >( hw ), static_cast< FFUInt32 >( hh ), inputTex };
 	FFGLTextureStruct*  list = &tex;
@@ -79,15 +98,16 @@ void Bench( int w, int h )
 	glGenQueries( kFrames, queries.data() );
 
 	auto run = [ & ]( const char* label ) {
+		bool ok = true;
 		for( int i = 0; i < 10; ++i )
-			plugin.ProcessOpenGL( &gl );
+			ok = plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && ok;
 		glFinish();
 		std::vector< double > cpu, gpu;
 		for( int i = 0; i < kFrames; ++i )
 		{
 			glBeginQuery( GL_TIME_ELAPSED, queries[ i ] );
 			const auto t0 = std::chrono::steady_clock::now();
-			plugin.ProcessOpenGL( &gl );
+			ok            = plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && ok;
 			const auto t1 = std::chrono::steady_clock::now();
 			glEndQuery( GL_TIME_ELAPSED );
 			cpu.push_back( std::chrono::duration< double, std::milli >( t1 - t0 ).count() );
@@ -105,14 +125,27 @@ void Bench( int w, int h )
 		{
 			glFinish();
 			const auto t0 = std::chrono::steady_clock::now();
-			plugin.ProcessOpenGL( &gl );
+			ok            = plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && ok;
 			const auto t1 = std::chrono::steady_clock::now();
 			cpuIdle.push_back( std::chrono::duration< double, std::milli >( t1 - t0 ).count() );
 		}
+		Check( ok, label, w, h );
 		std::printf( "%dx%d\t%-30s\tGPU %6.3f ms\tCPU %6.3f ms\tCPU idle-GPU %6.3f ms\n", w, h, label, Median( gpu ), Median( cpu ), Median( cpuIdle ) );
 	};
 
 	run( "default" );
+	{
+		// Privzete nastavitve: izhod se mora razlikovati od vhoda (sicer je
+		// bila izmerjena le kopija ali nic).
+		std::vector< std::uint8_t > out( static_cast< size_t >( w ) * h * 4 );
+		glBindFramebuffer( GL_FRAMEBUFFER, fbo );
+		glReadPixels( 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, out.data() );
+		bool same = true;
+		for( int y = 0; y < h && same; ++y )
+			same = std::equal( out.begin() + static_cast< size_t >( y ) * w * 4, out.begin() + static_cast< size_t >( y + 1 ) * w * 4,
+			                   px.begin() + static_cast< size_t >( y ) * hw * 4 );
+		Check( !same, "default output equals the input", w, h );
+	}
 	plugin.SetFloatParameter( 0, 240.0f );
 	run( "240 lines" );
 	plugin.SetFloatParameter( 0, 480.0f );
@@ -162,5 +195,7 @@ int main( int argc, char** argv )
 		Bench( 2048, 768 );
 		Bench( 1536, 1024 );
 	}
-	return 0;
+	if( failures > 0 )
+		std::printf( "%d failure(s)\n", failures );
+	return failures == 0 ? 0 : 1;
 }

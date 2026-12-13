@@ -2,6 +2,7 @@
 #include <FFGLSDK.h>
 
 #include <functional>
+#include <vector>
 
 // P6 Overlay Point: the clip as a point cloud in space. A grid of points samples
 // the picture; each point comes toward the camera by its brightness, and the
@@ -40,6 +41,14 @@ public:
 	void   SetClockForTests( std::function< double() > clock );
 	double OrbitPhaseForTests() const { return orbitPhase; }
 	int    PointCountForTests() const { return lastPointCount; }
+	// Vse lokacije uniform, shranjene ob InitGL (senclnik, ime, lokacija).
+	struct UniformForTests
+	{
+		const char* shader;
+		const char* name;
+		GLint       location;
+	};
+	std::vector< UniformForTests > UniformLocationsForTests() const;
 
 #ifdef LUMAPOINTS_PROFILE
 	// Test-only GPU timing per pass (tools/run_tests.sh defines the macro; the

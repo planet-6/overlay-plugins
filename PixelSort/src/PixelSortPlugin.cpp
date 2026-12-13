@@ -247,6 +247,20 @@ std::string PixelSortPlugin::ParamLabelForTests( unsigned int index )
 	return info == nullptr ? std::string() : info->displayName;
 }
 
+GLint PixelSortPlugin::UniformLocationForTests( int program, int uniform ) const
+{
+	const Program* const programs[ kProgramsForTests ] = { &keyProgram, &wallsProgram, &initProgram, &mergeProgram,
+		                                                   &reseedProgram, &stepProgram, &outputProgram, &copyProgram };
+	if( program < 0 || program >= kProgramsForTests || uniform < 0 || uniform >= U_COUNT )
+		return -2;
+	return programs[ program ]->Location( static_cast< Uniform >( uniform ) );
+}
+
+const char* PixelSortPlugin::UniformNameForTests( int uniform )
+{
+	return uniform >= 0 && uniform < U_COUNT ? kUniformNames[ uniform ] : nullptr;
+}
+
 double PixelSortPlugin::NowSeconds() const
 {
 	if( testClock )

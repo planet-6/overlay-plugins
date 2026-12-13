@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace ffglex;
 
@@ -218,6 +219,15 @@ void LoadLocations( GLint ( &loc )[ N ], const ffglex::FFGLShader& shader, const
 		loc[ i ] = glGetUniformLocation( shader.GetGLID(), names[ i ] );
 }
 
+// Doda shranjene lokacije enega senclnika na seznam za testni kavelj.
+template< int N >
+void AppendLocations( std::vector< LumaPointsPlugin::UniformForTests >& out, const char* shader, const GLint ( &loc )[ N ],
+                      const char* const ( &names )[ N ] )
+{
+	for( int i = 0; i < N; ++i )
+		out.push_back( { shader, names[ i ], loc[ i ] } );
+}
+
 // One tap per ~2 input pixels of the cell, because linear filtering already
 // averages the pixel pair between two taps (LumaLines' TapsFor).
 int TapsFor( float cellPx )
@@ -367,6 +377,16 @@ void LumaPointsPlugin::AddRangedParam( unsigned int index, const char* name, flo
 			info->defaultFloatVal = defaultValue;
 	}
 	SetParamRange( index, lo, hi );
+}
+
+std::vector< LumaPointsPlugin::UniformForTests > LumaPointsPlugin::UniformLocationsForTests() const
+{
+	std::vector< UniformForTests > all;
+	AppendLocations( all, "map", mapLoc, kMapNames );
+	AppendLocations( all, "points", pointsLoc, kPointsNames );
+	AppendLocations( all, "blur", blurLoc, kBlurNames );
+	AppendLocations( all, "output", outputLoc, kOutputNames );
+	return all;
 }
 
 LumaPointsPlugin::LumaPointsPlugin()

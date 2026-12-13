@@ -146,6 +146,18 @@ Changed, each for a reason:
   the output pass early-outs (a plain copy) at Delay 0 / Mix 0.
 - **Disk shaders**: `shaders/` is read only in `InitGL`; remove and re-add the
   effect after a shader edit.
+- **A failed history allocation is logged once, with the real depth.**
+  `CreateChunk` logs the GL error; the caller then logs what is left
+  (`LogAllocationFailure`): "stays at N frame(s) of the M needed" (the ramp is
+  compressed onto them), or, at **0 frames, that the effect is INACTIVE and the
+  output is the input unchanged** (tested bit for bit). The `allocationFailed`
+  latch stops a retry every frame; a Quality or input size change retries (at
+  0 frames a Quality change retries at once, there is nothing to migrate).
+  This path will rarely fire on macOS: the driver commits texture memory
+  lazily, so `glTexImage3D` usually succeeds and an overcommit shows up later
+  as paging, not as `GL_OUT_OF_MEMORY`. **The 1 GiB per-instance budget
+  (`kVramBudgetBytes`) is the real guard**; the test forces the failure with
+  the `failChunkAllocationsForTests` hook.
 
 ## Verifying without Resolume
 
@@ -155,9 +167,13 @@ FBO bound with blending on, a 160×90 picture in a padded 256×128 texture, time
 driven by hand through `SetClockForTests`. **The input encodes its frame
 number** (R = 2n), so the output's R is exactly linear in the fractional age
 each pixel shows, and every scenario scores **every pixel** against
-`RawFraction` → `ShapeFraction` → Delay. **218 checks, 0 failures.**
+`RawFraction` → `ShapeFraction` → Delay. **232 checks, 0 failures.**
 
-Covered: SlitMath (units, BPM, map formulas, Curve/Steps, ring, migration,
+Covered: every uniform location cached at InitGL is valid (not -1); a forced
+chunk allocation failure (`failChunkAllocationsForTests`): at 0 frames the
+latch is set, `HistoryCapacity() == 0`, the output equals the input bit for
+bit and "INACTIVE" is logged exactly once; a Quality change then allocates
+again; a failure with 13 frames held logs "stays at 13 frame(s)"; SlitMath (units, BPM, map formulas, Curve/Steps, ring, migration,
 chunk growth incl. one-frame-at-a-time, budget, age table with warm-up and
 compression, gap rule, fps); defaults; clamping; Delay 0 bit-exact and
 allocates nothing; Frames 12 Rows (top 0.00, bottom 12.00, no row-to-row jump

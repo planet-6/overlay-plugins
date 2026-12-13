@@ -152,8 +152,9 @@ FBO bound, the picture in a padded power-of-two texture with **yellow
 padding**, **non-default host state** (a program, a VAO, unit 1 active, a
 texture on unit 0, depth test `GL_GREATER` with writes off, blend
 `SRC_ALPHA, ONE`, front-face culling, a clear colour) that must come back
-exactly, and time driven through `SetClockForTests`. **264 checks**, all green:
+exactly, and time driven through `SetClockForTests`. **280 checks**, all green:
 
+- Every uniform location cached at InitGL is valid (not -1, all 40).
 - PointMath: grid counts, cell centres, FOV/focal, the camera (depth doubles
   distance and size at FOV 90 / Depth 25; side view turns depth into a
   sideways offset; near-plane drop), far-first order agrees with `Project`,
@@ -174,7 +175,8 @@ exactly, and time driven through `SetClockForTests`. **264 checks**, all green:
   through the centre and the square stands out of it with nothing between;
   Invert keeps the square on the flat grid and moves the black outward.
 - Transparent input draws nothing; Transparent background is alpha 0.
-- Colour modes (Source, Luma, Tint), Clip background at 50 %, Glow lights the
+- Colour modes (Source, Luma, Tint; Tint Alpha 50 % gives half the tint on
+  Black and alpha 0.5 on Transparent), Clip background at 50 %, Glow lights the
   gaps, Additive overlap adds up, Solid stays ≤ the source and the near point
   wins at both stripe boundaries, Jitter moves points and is identical frame
   to frame, Zoom 200 doubles position and size, Density changing every frame.
@@ -186,6 +188,9 @@ exactly, and time driven through `SetClockForTests`. **264 checks**, all green:
   Spin at a quarter turn shows the picture edge on; the clock runs at Mix 0.
 - Mix 0 is the premultiplied input bit for bit, with a varying alpha.
 - Host state restored after every frame, no GL errors.
+- Timing (also in `tools/bench.sh`): InitGL, every timed `ProcessOpenGL`
+  returns `FF_SUCCESS`, and the default output differs from the input at each
+  size, so a failing or bypassed path cannot pass as a fast one.
 
 PNG snapshots of the non-symmetric "face" picture land in `build/tests/`:
 `s0_input_mix0.png` (the input), `s1_default_phase0..3.png` (the defaults at

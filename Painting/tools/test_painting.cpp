@@ -453,16 +453,18 @@ public:
 	// percentile (the frame's own cost when another process shares the GPU;
 	// the very minimum is not trusted, single queries sometimes come back
 	// short).
+	// gpuMsOk pove, ali je vsak ProcessOpenGL pri tem vrnil FF_SUCCESS.
 	double GpuMs( int frames, double* minimum = nullptr )
 	{
+		bool ok = true;
 		for( int i = 0; i < 20; ++i )// warm-up: allocation, first use, GPU clocks
-			Process();
+			ok = Process() && ok;
 		glFinish();
 		std::vector< double > ms;
 		for( int i = 0; i < frames; ++i )
 		{
 			glBeginQuery( GL_TIME_ELAPSED, timer );
-			Process();
+			ok = Process() && ok;
 			glEndQuery( GL_TIME_ELAPSED );
 			GLuint64 ns = 0;
 			glGetQueryObjectui64v( timer, GL_QUERY_RESULT, &ns );
@@ -471,7 +473,16 @@ public:
 		std::sort( ms.begin(), ms.end() );
 		if( minimum )
 			*minimum = ms[ ms.size() / 10 ];// 10th percentile: single queries sometimes come back short
+		gpuMsOk = ok;
 		return ms[ ms.size() / 2 ];
+	}
+
+	// Prebere izhod zadnjega Process() iz gostiteljevega FBO.
+	void ReadBack()
+	{
+		glBindFramebuffer( GL_FRAMEBUFFER, hostFbo );
+		pixels.assign( static_cast< size_t >( w ) * h * 4, 0 );
+		glReadPixels( 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
 	}
 
 	// Picture coordinates are top-down (y = 0 at the top), GL rows bottom-up.
@@ -539,6 +550,7 @@ public:
 	int                         w = 0, h = 0, hw = 0, hh = 0;
 	bool                        hostStateKept = true;
 	bool                        glError       = false;
+	bool                        gpuMsOk       = true;
 
 private:
 	GLuint inputTex = 0, outTex = 0, hostFbo = 0, timer = 0;
@@ -661,11 +673,36 @@ static void TestPlugin()
 	CHECK_NEAR( h.plugin.GetFloatParameter( P_RADIUS ), 2.0, 1e-6 );
 	h.Set( P_QUALITY, 7.0f );
 	CHECK_NEAR( h.plugin.GetFloatParameter( P_QUALITY ), 2.0, 1e-6 );
+	h.Set( P_QUALITY, 0.0f );
+	h.Set( P_QUALITY, NAN );// NaN: privzeta vrednost (Quarter), ne Half
+	CHECK_NEAR( h.plugin.GetFloatParameter( P_QUALITY ), 2.0, 1e-6 );
 	h.Set( P_SATURATION, -5.0f );
 	CHECK_NEAR( h.plugin.GetFloatParameter( P_SATURATION ), 0.0, 1e-6 );
 	CHECK( h.plugin.SetFloatParameter( 99, 1.0f ) == FF_SUCCESS );
 	CHECK( h.plugin.SetTextParameter( 0, "x" ) == FF_SUCCESS );
 	h.Defaults();
+
+	// -- Vsaka shranjena lokacija uniforme je veljavna (ni -1) --
+	// Program::Location shrani lokacijo ob prvi rabi imena, zato najprej en
+	// okvir po glavni poti in en z Mix 0; potem so v predpomnilniku vsa imena,
+	// ki jih C++ nastavlja: 10 vzorcevalnikov iz InitGL in 25 uniform okvirja.
+	{
+		const Picture grey( 160, 90, { 0.5f, 0.4f, 0.3f, 1.0f } );
+		CHECK( h.Frame( grey ) );
+		h.Set( P_MIX, 0.0f );
+		CHECK( h.Frame( grey ) );
+		h.Set( P_MIX, 100.0f );
+		const auto uniforms = h.plugin.UniformLocationsForTests();
+		int        missing  = 0;
+		for( const auto& u : uniforms )
+			if( u.location < 0 )
+			{
+				std::printf( "  uniform %s/%s: location -1\n", u.program, u.name );
+				++missing;
+			}
+		CHECK( missing == 0 );
+		CHECK( uniforms.size() == 35 );
+	}
 
 	// -- A flat colour stays exactly that colour, at every Quality --
 	// (Brush / Canvas / Edges off, Saturation 100 %: the Kuwahara of a flat
@@ -941,15 +978,21 @@ static double TimeSettings( Harness& h, const char* label, bool defaultOnly = fa
 		}
 		double       minMs = 0;
 		const double ms    = h.GpuMs( 80, &minMs );
+		bool         ok    = h.gpuMsOk;
 		if( s.defaults )
+		{
 			defaultMs = minMs;
+			// Izmerjena je bila prava pot (slika), ne kopija vhoda.
+			h.ReadBack();
+			CHECK( h.pixels != h.uploaded );
+		}
 
 		h.plugin.profilePasses = true;
 		constexpr int         kP = PaintingPlugin::kPasses;
 		std::vector< double > runs[ kP ];
 		for( int i = 0; i < 25; ++i )
 		{
-			h.Process();
+			ok = h.Process() && ok;
 			for( int k = 0; k < kP; ++k )
 				if( h.plugin.passMs[ k ] > 0.0 )// short passes often read 0 on Apple's GL
 					runs[ k ].push_back( h.plugin.passMs[ k ] );
@@ -965,9 +1008,10 @@ static double TimeSettings( Harness& h, const char* label, bool defaultOnly = fa
 		glFinish();
 		const auto t0 = std::chrono::steady_clock::now();
 		for( int i = 0; i < 60; ++i )
-			h.Process();
+			ok = h.Process() && ok;
 		glFinish();
 		const double wall = std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - t0 ).count() / 60.0;
+		CHECK( ok );
 
 		std::printf( "    %-36s %5.2f ms (p10 %5.2f) | prep %.2f down %.2f tensor %.2f blur %.2f+%.2f kuwahara %.2f output %.2f | wall %5.2f\n",
 		             s.name, ms, minMs, p[ 0 ], p[ 1 ], p[ 2 ], p[ 3 ], p[ 4 ], p[ 5 ], p[ 6 ], wall );
@@ -1011,8 +1055,11 @@ static void TestLookAndSpeed()
 	}
 
 	// -- 1920 x 1080: the real photograph, and GPU time --
-	Harness big;
-	CHECK( big.Init( 1920, 1080, 2048, 1088 ) );
+	Harness    big;
+	const bool bigInited = big.Init( 1920, 1080, 2048, 1088 );
+	CHECK( bigInited );
+	if( !bigInited )
+		return;
 	Picture photo( 1920, 1080 );
 	const bool havePhoto = LoadPhoto( photo );
 	if( !havePhoto )
@@ -1068,8 +1115,11 @@ static void TestLookAndSpeed()
 	const int sizes[][ 2 ] = { { 2048, 768 }, { 1536, 1024 }, { 3840, 2160 } };
 	for( const auto& size : sizes )
 	{
-		Harness other;
-		CHECK( other.Init( size[ 0 ], size[ 1 ], size[ 0 ], size[ 1 ] ) );
+		Harness    other;
+		const bool inited = other.Init( size[ 0 ], size[ 1 ], size[ 0 ], size[ 1 ] );
+		CHECK( inited );
+		if( !inited )
+			continue;
 		Picture picture( size[ 0 ], size[ 1 ] );
 		if( !LoadPhoto( picture ) )
 			picture = Landscape( size[ 0 ], size[ 1 ] );

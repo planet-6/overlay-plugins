@@ -446,6 +446,22 @@ CGLContextObj MakeContext()
 // A picture is top-down RGBA8, premultiplied, like Arena's.
 using Picture = std::vector< std::uint8_t >;
 
+// Ujete vrstice loga (FFGLLog::SetLogCallback), za teste, ki preverjajo, da je
+// tiha degradacija vsaj glasna.
+std::vector< std::string > capturedLog;
+void CaptureLog( char* line )
+{
+	capturedLog.push_back( line );
+}
+int LogLinesContaining( const char* text )
+{
+	int n = 0;
+	for( const std::string& line : capturedLog )
+		if( line.find( text ) != std::string::npos )
+			++n;
+	return n;
+}
+
 class Harness
 {
 public:
@@ -697,6 +713,18 @@ static void TestPlugin()
 	}
 	using slit::Map;
 
+	// -- Vsaka lokacija uniforme, shranjena ob InitGL, je veljavna (ni -1) --
+	{
+		int missing = 0;
+		for( const auto& u : h.plugin.UniformLocationsForTests() )
+			if( u.location < 0 )
+			{
+				std::printf( "  uniform %s: location -1\n", u.name );
+				++missing;
+			}
+		CHECK( missing == 0 );
+	}
+
 	// -- Defaults are what the panel says --
 	CHECK_NEAR( h.plugin.GetFloatParameter( P_DELAY ), 1.0, 1e-6 );
 	CHECK_NEAR( h.plugin.GetFloatParameter( P_UNIT ), 1.0, 1e-6 );
@@ -944,6 +972,56 @@ static void TestPlugin()
 	CHECK( h.allOk );
 
 	h.Release();
+}
+
+// ---- Neuspela alokacija zgodovine: glasno, in pri globini 0 tocno vhod ----
+// macOS teksturni pomnilnik dodeli lenobno, zato GL_OUT_OF_MEMORY v praksi
+// skoraj nikoli ne pride; testni kavelj ga izsili.
+static void TestAllocationFailure()
+{
+	Harness f( kW, kH, kHW, kHH );
+	if( !f.Init() )
+	{
+		std::printf( "FAIL could not init the plugin\n" );
+		++failures;
+		return;
+	}
+	capturedLog.clear();
+	FFGLLog::SetLogCallback( CaptureLog );
+
+	// Nobena alokacija ne uspe: globina 0, efekt neaktiven, izhod = vhod.
+	f.plugin.failChunkAllocationsForTests = true;
+	f.Set( P_UNIT, 0.0f );
+	f.Set( P_DELAY, 12.0f );
+	PlayFresh( f, 20, 60.0 );
+	CHECK( f.plugin.AllocationFailedForTests() );
+	CHECK( f.plugin.HistoryCapacity() == 0 );
+	CHECK( f.pixels == NumberFrame( 19 ) );
+	CHECK( LogLinesContaining( "INACTIVE" ) == 1 );// enkrat, ne vsak okvir
+	CHECK( LogLinesContaining( "stays as deep as it is" ) == 0 );
+
+	// Alokacija spet deluje: sprememba Quality takoj poskusi znova.
+	f.plugin.failChunkAllocationsForTests = false;
+	f.Set( P_QUALITY, 50.0f );
+	for( int n = 20; n < 40; ++n )
+		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, false );
+	CHECK( !f.plugin.AllocationFailedForTests() );
+	CHECK( f.plugin.HistoryCapacity() == 13 );
+
+	// Delna globina: daljsi Delay ne dobi novega kosa, log pove, koliko ostane.
+	f.plugin.failChunkAllocationsForTests = true;
+	f.Set( P_DELAY, 16.0f );
+	for( int n = 40; n < 50; ++n )
+		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, false );
+	CHECK( f.plugin.AllocationFailedForTests() );
+	CHECK( f.plugin.HistoryCapacity() == 13 );
+	CHECK( LogLinesContaining( "stays at 13 frame(s)" ) == 1 );
+	CHECK( LogLinesContaining( "INACTIVE" ) == 1 );
+
+	FFGLLog::SetLogCallback( nullptr );
+	CHECK( f.allOk );
+	CHECK( !f.glError );
+	f.Release();
 }
 
 // ---- Snapshots: a moving, NON-symmetric pattern, by eye ----
@@ -1226,6 +1304,7 @@ int main( int argc, char** argv )
 	if( !perfOnly )
 	{
 		TestPlugin();
+		TestAllocationFailure();
 		Snapshots();
 		ThreadStress();
 	}

@@ -53,6 +53,15 @@ public:
 	int    WorkWidthForTests() const { return prep.width; }
 	int    WorkHeightForTests() const { return prep.height; }
 	int    AllocationsForTests() const { return allocations; }
+	// Testni kavelj: vse lokacije uniform, ki so jih programi do zdaj poiskali
+	// in shranili (Program::Location polni predpomnilnik ob prvi rabi imena).
+	struct UniformForTests
+	{
+		const char* program;
+		const char* name;
+		GLint       location;
+	};
+	std::vector< UniformForTests > UniformLocationsForTests() const;
 
 #ifdef PAINTING_PROFILE
 	// GPU milliseconds of each pass of the last frame (prep, coarse, tensor,
@@ -91,6 +100,7 @@ private:
 		void   Set( const char* name, int value );
 		void   Set( const char* name, float value );
 		void   Set( const char* name, float v1, float v2 );
+		const std::vector< std::pair< const char*, GLint > >& CacheForTests() const { return cache; }
 
 	private:
 		GLint                                        Location( const char* name );

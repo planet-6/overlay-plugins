@@ -51,6 +51,18 @@ public:
 	int cycleUploads = 0;
 	int ageUploads   = 0;
 
+	// Testni kavelji za tools/test_slitscan.cpp, v Areni se ne uporabljajo:
+	// CreateChunk se obnasa, kot da GL zavrne alokacijo (GL_OUT_OF_MEMORY);
+	// zapah po neuspeli alokaciji; vse lokacije uniform, shranjene ob InitGL.
+	bool failChunkAllocationsForTests = false;
+	bool AllocationFailedForTests() const { return allocationFailed; }
+	struct UniformForTests
+	{
+		const char* name;
+		GLint       location;
+	};
+	std::vector< UniformForTests > UniformLocationsForTests() const;
+
 #ifdef SLITSCAN_PASS_TIMING
 	// Test-only (tools/run_tests.sh defines it; the CMake bundle never does):
 	// GL_TIME_ELAPSED per pass -- 0 capture, 1 table upload, 2 output -- read
@@ -69,6 +81,8 @@ private:
 	// Brings the storage to the wanted resolution (debounced) and depth (one
 	// chunk per frame at most). Never fails: on any GL error the history just
 	// stays shallower, and the deepest pixels hold the oldest frame held.
+	// Pri globini 0 je efekt neaktiven (izhod = vhod); LogAllocationFailure
+	// to enkrat jasno zapise.
 	void   UpdateStorage( double now, int pictureWidth, int pictureHeight, int neededFrames );
 	GLuint CreateChunk( int layers, int width, int height );// 0 on a GL error
 	void   ReplaceStorage( int width, int height, int neededFrames );
@@ -77,6 +91,7 @@ private:
 	void   UploadTables( const std::vector< float >& ages );
 	void   DrawPassthrough( const FFGLTextureStruct& input );
 	void   LogBudgetClampIfChanged( int neededFrames, int budgetFrames, float fps );
+	void   LogAllocationFailure( int neededFrames );// enkrat na neuspelo alokacijo, z dejansko globino
 
 	ffglex::FFGLShader     shader;       // the slit-scan pass, into the host's FBO
 	ffglex::FFGLShader     captureShader;// input -> one history layer

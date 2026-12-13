@@ -9,6 +9,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace ffglex;
 
@@ -188,6 +189,15 @@ void LoadLocations( GLint ( &loc )[ N ], const ffglex::FFGLShader& shader, const
 		loc[ i ] = glGetUniformLocation( shader.GetGLID(), names[ i ] );
 }
 
+// Doda shranjene lokacije enega senclnika na seznam za testni kavelj.
+template< int N >
+void AppendLocations( std::vector< LumaLinesPlugin::UniformForTests >& out, const char* shader, const GLint ( &loc )[ N ],
+                      const char* const ( &names )[ N ] )
+{
+	for( int i = 0; i < N; ++i )
+		out.push_back( { shader, names[ i ], loc[ i ] } );
+}
+
 // Vertex budget per box of the luma map: one tap per ~2 input pixels across
 // the box, because linear filtering already averages the pixel pair between
 // two taps. The fixed 9 x 5 taps of the first version sampled a 6 px box nine
@@ -339,6 +349,16 @@ void LumaLinesPlugin::AddRangedParam( unsigned int index, const char* name, floa
 			info->defaultFloatVal = defaultValue;
 	}
 	SetParamRange( index, lo, hi );
+}
+
+std::vector< LumaLinesPlugin::UniformForTests > LumaLinesPlugin::UniformLocationsForTests() const
+{
+	std::vector< UniformForTests > all;
+	AppendLocations( all, "map", mapLoc, kMapNames );
+	AppendLocations( all, "lines", linesLoc, kLinesNames );
+	AppendLocations( all, "blur", blurLoc, kBlurNames );
+	AppendLocations( all, "output", outputLoc, kOutputNames );
+	return all;
 }
 
 LumaLinesPlugin::LumaLinesPlugin()

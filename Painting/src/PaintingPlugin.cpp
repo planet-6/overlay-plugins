@@ -41,6 +41,8 @@ constexpr float kPercentMin    = 0.0f;
 constexpr float kPercentMax    = 100.0f;
 constexpr float kSaturationMin = 0.0f;
 constexpr float kSaturationMax = 200.0f;
+// Privzeta Quality (Quarter), enaka zacetni vrednosti `quality` v PaintingPlugin.h.
+constexpr int kDefaultQuality = static_cast< int >( paintmath::Quality::Quarter );
 
 std::string LoadShaderFile( const char* filename )
 {
@@ -273,6 +275,18 @@ void PaintingPlugin::Program::Set( const char* name, float v1, float v2 )
 	glUniform2f( Location( name ), v1, v2 );
 }
 
+std::vector< PaintingPlugin::UniformForTests > PaintingPlugin::UniformLocationsForTests() const
+{
+	const std::pair< const char*, const Program* > programs[] = { { "prep", &prepProgram }, { "down", &downProgram },
+		                                                          { "tensor", &tensorProgram }, { "blur", &blurProgram },
+		                                                          { "kuwahara", &kuwaharaProgram }, { "output", &outputProgram } };
+	std::vector< UniformForTests > all;
+	for( const auto& program : programs )
+		for( const auto& entry : program.second->CacheForTests() )
+			all.push_back( { program.first, entry.first, entry.second } );
+	return all;
+}
+
 // ---- GL lifetime ----
 
 FFResult PaintingPlugin::InitGL( const FFGLViewportStruct* vp )
@@ -493,7 +507,7 @@ FFResult PaintingPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		FFGLLog::LogToHost( buf );
 	}
 
-	if( pGL->numInputTextures < 1 || pGL->inputTextures[ 0 ] == nullptr )
+	if( pGL == nullptr || pGL->numInputTextures < 1 || pGL->inputTextures[ 0 ] == nullptr )
 		return FF_FAIL;
 
 	const FFGLTextureStruct& input  = *pGL->inputTextures[ 0 ];
@@ -661,7 +675,8 @@ FFResult PaintingPlugin::SetFloatParameter( unsigned int dwIndex, float value )
 		saturation = Clamp( value, kSaturationMin, kSaturationMax );
 		break;
 	case PT_QUALITY:
-		quality = std::isfinite( value ) ? std::min( std::max( RoundToInt( value ), 0 ), 2 ) : 1;
+		// NaN dobi privzeto vrednost (Quarter), kot jo ima novo dodan efekt.
+		quality = std::isfinite( value ) ? std::min( std::max( RoundToInt( value ), 0 ), 2 ) : kDefaultQuality;
 		break;
 	case PT_MIX:
 		mix = Clamp( value, kPercentMin, kPercentMax );

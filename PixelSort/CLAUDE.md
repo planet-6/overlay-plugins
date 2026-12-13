@@ -158,8 +158,13 @@ Envelope precedent); they keep their values.
 `tools/run_tests.sh` builds `tools/test_pixelsort.cpp` against the real
 `PixelSortPlugin` and its real shaders in an offscreen CGL 4.1 context: a host
 FBO bound with blending left on, a picture inside a larger magenta-padded
-texture, time driven by `SetClockForTests`. **276 checks**:
+texture, time driven by `SetClockForTests`. **305 checks**:
 
+- Uniform locations: every uniform the C++ sets on a program has a location
+  (not -1) in that program, except an explicit allow-list of shared uniforms
+  (`setCommon`) that a program's shader never reads (the GL compiler drops
+  them; `glUniform` at -1 is a no-op). A program's own uniforms are never on
+  the list.
 - SortMath: units, BPM, settle fractions, phases per frame at 24/30/60/144
   fps, geometry (exact at 0/90/180/270, inside the allocation at any angle),
   cells.
@@ -185,6 +190,9 @@ texture, time driven by `SetClockForTests`. **276 checks**:
   labels ("Settle (beats)"), Settle/Unit hidden in Sort, no reallocation when
   Angle turns, one on a resize, host FBO / viewport / blend / program /
   texture bindings restored, no GL errors.
+- GPU timing: every timed `ProcessOpenGL` returned `FF_SUCCESS`, and the
+  default output differs from the uploaded input at each size, so a failing
+  or bypassed path cannot pass as a fast one.
 
 PNG snapshots in `build/tests/`: `land_*` (a synthetic, non-symmetric
 landscape) and `photo_*` (macOS's default wallpaper): input, default, right,

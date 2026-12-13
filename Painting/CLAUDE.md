@@ -51,7 +51,8 @@ host's FBO (bit-exact) and the frame ends.
 
 Ranged params use `AddRangedParam` and speak **real units** (see the Advanced
 Output plugins' root CLAUDE.md for the bug that rule came from). Setters only
-store scalars and clamp (NaN → the minimum); none fails.
+store scalars and clamp (NaN → the minimum; for Quality the default, Quarter);
+none fails.
 
 Fixed, not exposed (Acerola and Blender ship them fixed too): ζ = 0.2,
 zero crossing 0.58 rad, 8 sectors, Gaussian fall-off `exp(-3.125 |v|²)`.
@@ -193,8 +194,9 @@ fails if the default's 1080p 10th percentile exceeds 1.0 ms.
 `tools/run_tests.sh` builds `tools/test_painting.cpp` against the real
 `PaintingPlugin` and its real shaders in an offscreen CGL 4.1 context: a host
 FBO bound with blending on, pictures inside larger magenta-padded textures.
-174 checks: PaintMath (incl. source level, flow divisor); defaults; setters
-clamp and never fail; buffers rebuilt only on size/Quality change; a flat colour
+202 checks: PaintMath (incl. source level, flow divisor); defaults; setters
+clamp and never fail (NaN Quality → Quarter); every cached uniform location
+is valid (not -1) after a main-path and a Mix 0 frame, all 35 names; buffers rebuilt only on size/Quality change; a flat colour
 is unchanged ±1/255 at Full/Half/Quarter; with brush + canvas the mean colour
 holds; saturation 0/200; alpha 0.5 kept and premultiplied, alpha 0 stays 0;
 edge-preserving (in-region variance < ¼ of the input's, edge 10–90 % width
@@ -203,7 +205,10 @@ edge-preserving (in-region variance < ¼ of the input's, edge 10–90 % width
 4/10/20 → stroke (autocorrelation) length 2/6/11 px; no magenta at the frame
 edge at Radius 32 / Stretch 3 at every Quality; Mix 0 bit-exact (the bypass);
 resize reallocates; host FBO/viewport/blend; no GL errors; default ≤ 1.0 ms
-(10th percentile) at 1080p.
+(10th percentile) at 1080p. The timing blocks check that every timed
+`ProcessOpenGL` returned `FF_SUCCESS` and that the default output differs from
+the uploaded input at each size, so a failing or bypassed path can never pass
+as a fast one.
 
 PNG snapshots in `build/tests/`: `land_*` (synthetic, non-symmetric:
 gradient sky, sun, textured hills, red disc, 30° stripes, block letters "P6")

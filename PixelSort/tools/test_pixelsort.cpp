@@ -513,12 +513,15 @@ public:
 	}
 
 	// GPU milliseconds for one ProcessOpenGL: median and 10th percentile.
+	// gpuMsOk pove, ali je vsak ProcessOpenGL pri tem vrnil FF_SUCCESS: cas
+	// neuspelega klica ni cas efekta.
 	double GpuMs( int frames, double* p10 )
 	{
+		bool ok = true;
 		for( int i = 0; i < 20; ++i )// warm-up: allocation, first use, GPU clocks
 		{
 			now += 1.0 / 60.0;
-			Process();
+			ok = Process() && ok;
 		}
 		glFinish();
 		std::vector< double > ms;
@@ -526,15 +529,24 @@ public:
 		{
 			now += 1.0 / 60.0;
 			glBeginQuery( GL_TIME_ELAPSED, timer );
-			Process();
+			ok = Process() && ok;
 			glEndQuery( GL_TIME_ELAPSED );
 			GLuint64 ns = 0;
 			glGetQueryObjectui64v( timer, GL_QUERY_RESULT, &ns );
 			ms.push_back( static_cast< double >( ns ) / 1e6 );
 		}
 		std::sort( ms.begin(), ms.end() );
-		*p10 = ms[ ms.size() / 10 ];
+		*p10    = ms[ ms.size() / 10 ];
+		gpuMsOk = ok;
 		return ms[ ms.size() / 2 ];
+	}
+
+	// Prebere izhod zadnjega Process() (gostiteljev FBO je se vezan).
+	void ReadBack()
+	{
+		glBindFramebuffer( GL_FRAMEBUFFER, hostFbo );
+		pixels.assign( static_cast< size_t >( w ) * h * 4, 0 );
+		glReadPixels( 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
 	}
 
 	const std::uint8_t* In( int x, int y ) const { return &uploaded[ ( static_cast< size_t >( y ) * w + x ) * 4 ]; }// GL rows
@@ -573,6 +585,7 @@ public:
 	double                      now           = 100.0;
 	bool                        hostStateKept = true;
 	bool                        glError       = false;
+	bool                        gpuMsOk       = true;
 	int                         w = 0, h = 0, hw = 0, hh = 0;
 
 private:
@@ -758,6 +771,68 @@ static void TestPlugin()
 		return;
 	}
 	const Picture land = Landscape( 320, 180 );
+
+	// -- Vsaka uniforma, ki jo C++ nastavi na programu, v tem programu obstaja --
+	// Lokacija -1 pomeni, da glUniform tiho ne naredi nic (tipkarska napaka v
+	// imenu ali uniforma, ki jo je prevajalnik odstranil). Skupne uniforme
+	// (setCommon) dobi vsak program razen copy; nekateri jih ne berejo, ti so
+	// nasteti v kUnused, namenoma.
+	{
+		const std::vector< const char* > common = { "PictureSize", "WorkCenter", "Dir", "Across", "WorkWidth", "WorkHeight", "CellLength", "Randomness" };
+		struct Uses
+		{
+			const char*                program;
+			bool                       common;
+			std::vector< const char* > own;
+		};
+		const Uses uses[ PixelSortPlugin::kProgramsForTests ] = {
+			{ "key", true, { "Low", "High", "MaskBy", "SortBy", "Reverse", "Jitter" } },
+			{ "walls", true, {} },
+			{ "init", true, { "Final" } },
+			{ "merge", true, { "RunLength", "Final" } },
+			{ "reseed", true, { "Reset" } },
+			{ "step", true, { "Parity", "Phases" } },
+			{ "output", true, { "Feather", "Mix" } },
+			{ "copy", false, { "PictureSize" } },
+		};
+		// Namenoma neuporabljene: skupne uniforme, ki jih setCommon nastavi
+		// vsem, a jih senclnik tega programa ne bere (pixelsort_common.glsl jih
+		// deklarira, prevajalnik jih odstrani). Lastne uniforme niso nikoli tu.
+		const std::vector< std::string > kUnused = {
+			"key/WorkHeight", "key/CellLength", "key/Randomness",
+			"walls/PictureSize", "walls/WorkCenter", "walls/Dir", "walls/Across", "walls/WorkHeight", "walls/CellLength", "walls/Randomness",
+			"init/PictureSize", "init/WorkCenter", "init/Dir", "init/Across", "init/WorkHeight",
+			"merge/PictureSize", "merge/WorkCenter", "merge/Dir", "merge/Across", "merge/WorkHeight",
+			"reseed/PictureSize", "reseed/WorkCenter", "reseed/Dir", "reseed/Across", "reseed/WorkHeight",
+			"step/PictureSize", "step/WorkCenter", "step/Dir", "step/Across", "step/WorkHeight",
+		};
+		auto indexOf = []( const char* name ) {
+			for( int i = 0; PixelSortPlugin::UniformNameForTests( i ) != nullptr; ++i )
+				if( std::strcmp( PixelSortPlugin::UniformNameForTests( i ), name ) == 0 )
+					return i;
+			return -1;
+		};
+		int missing = 0;
+		for( int p = 0; p < PixelSortPlugin::kProgramsForTests; ++p )
+		{
+			std::vector< const char* > names = uses[ p ].own;
+			if( uses[ p ].common )
+				names.insert( names.end(), common.begin(), common.end() );
+			for( const char* name : names )
+			{
+				const std::string key = std::string( uses[ p ].program ) + "/" + name;
+				if( std::find( kUnused.begin(), kUnused.end(), key ) != kUnused.end() )
+					continue;
+				const int u = indexOf( name );
+				if( u < 0 || h.plugin.UniformLocationForTests( p, u ) < 0 )
+				{
+					std::printf( "  uniform %s: location -1\n", key.c_str() );
+					++missing;
+				}
+			}
+		}
+		CHECK( missing == 0 );
+	}
 
 	// -- Defaults are what the panel says --
 	const Settings defaults;
@@ -1300,8 +1375,11 @@ static void TestSpeed()
 	};
 	for( const Size size : { Size{ 1920, 1080, 2048, 2048 }, Size{ 2048, 768, 2048, 1024 } } )
 	{
-		Harness b;
-		CHECK( b.Init( size.w, size.h, size.hw, size.hh ) );
+		Harness    b;
+		const bool inited = b.Init( size.w, size.h, size.hw, size.hh );
+		CHECK( inited );
+		if( !inited )
+			continue;
 		Picture land = Landscape( size.w, size.h );
 		Picture photo( size.w, size.h );
 		if( LoadPhoto( photo ) )
@@ -1357,12 +1435,19 @@ static void TestSpeed()
 		cases.push_back( { "Progressive, 32 phases, all one band", t, true } );
 
 		std::printf( "  %dx%d -- GPU ms per frame, GL_TIME_ELAPSED median (10th percentile) of 80:\n", size.w, size.h );
-		for( const Case& c : cases )
+		for( size_t ci = 0; ci < cases.size(); ++ci )
 		{
+			const Case& c = cases[ ci ];
 			b.Apply( c.settings );
 			b.Upload( c.worst ? bright : land );
 			double       p10 = 0.0;
 			const double med = b.GpuMs( 80, &p10 );
+			bool         ok  = b.gpuMsOk;
+			if( ci == 1 )// privzete nastavitve: izmerjena je bila prava pot, ne kopija vhoda
+			{
+				b.ReadBack();
+				CHECK( !b.OutputEqualsInput() );
+			}
 
 			// Per pass group, 20th percentile of 25 frames' non-zero readings.
 			b.plugin.profilePasses = true;
@@ -1371,12 +1456,13 @@ static void TestSpeed()
 			for( int i = 0; i < 25; ++i )
 			{
 				b.now += 1.0 / 60.0;
-				b.Process();
+				ok = b.Process() && ok;
 				for( int k = 0; k < kP; ++k )
 					if( b.plugin.passMs[ k ] > 0.0 )
 						runs[ k ].push_back( b.plugin.passMs[ k ] );
 			}
 			b.plugin.profilePasses = false;
+			CHECK( ok );
 			double pass[ kP ];
 			for( int k = 0; k < kP; ++k )
 			{

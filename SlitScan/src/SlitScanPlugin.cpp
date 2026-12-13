@@ -349,31 +349,67 @@ FFResult SlitScanPlugin::InitGL( const FFGLViewportStruct* vp )
 	return CFFGLPlugin::InitGL( vp );
 }
 
+// Kaj to pomeni za efekt (koliko zgodovine ostane), zapise klicatelj z
+// LogAllocationFailure, ko je nova globina znana.
 GLuint SlitScanPlugin::CreateChunk( int layers, int width, int height )
 {
-	while( glGetError() != GL_NO_ERROR )
-	{
-	}
 	GLuint texture = 0;
-	glGenTextures( 1, &texture );
-	glBindTexture( GL_TEXTURE_2D_ARRAY, texture );
-	glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
-	glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
-	glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
-	glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-	glTexImage3D( GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, width, height, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
-	glBindTexture( GL_TEXTURE_2D_ARRAY, 0 );
-	const GLenum err = glGetError();
+	GLenum err     = GL_NO_ERROR;
+	if( failChunkAllocationsForTests )
+		err = GL_OUT_OF_MEMORY;// testni kavelj: kot da GL zavrne alokacijo
+	else
+	{
+		while( glGetError() != GL_NO_ERROR )
+		{
+		}
+		glGenTextures( 1, &texture );
+		glBindTexture( GL_TEXTURE_2D_ARRAY, texture );
+		glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+		glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+		glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		glTexImage3D( GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, width, height, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+		glBindTexture( GL_TEXTURE_2D_ARRAY, 0 );
+		err = glGetError();
+		if( err != GL_NO_ERROR )
+			glDeleteTextures( 1, &texture );
+	}
 	if( err != GL_NO_ERROR )
 	{
-		glDeleteTextures( 1, &texture );
 		char buf[ 220 ];
-		std::snprintf( buf, sizeof( buf ), "SlitScan: could not allocate %d history layers at %dx%d (%.0f MB), GL error 0x%x -- the delay stays as deep as it is",
+		std::snprintf( buf, sizeof( buf ), "SlitScan: could not allocate %d history layers at %dx%d (%.0f MB), GL error 0x%x",
 		               layers, width, height, MegaBytes( slit::FrameBytes( width, height ) * static_cast< std::uint64_t >( layers ) ), err );
 		FFGLLog::LogToHost( buf );
 		return 0;
 	}
 	return texture;
+}
+
+// Po neuspeli alokaciji (zapah allocationFailed, torej enkrat) pove dejansko
+// globino zgodovine. Pri 0 slicicah efekt ne dela nic: izhod je vhod,
+// nespremenjen, in to mora biti v logu jasno, ne "zakasnitev ostane, kot je".
+void SlitScanPlugin::LogAllocationFailure( int neededFrames )
+{
+	const int held = history.Capacity();
+	char      buf[ 400 ];
+	if( held == 0 )
+		std::snprintf( buf, sizeof( buf ),
+		               "SlitScan: history allocation FAILED and no history is held (0 frames) -- the effect is INACTIVE, the output is the input unchanged. "
+		               "Lower Quality or free VRAM; a Quality or input size change retries." );
+	else
+		std::snprintf( buf, sizeof( buf ),
+		               "SlitScan: history allocation failed -- the history stays at %d frame(s) (%.0f MB) of the %d needed (~%.2f s at %.0f fps); "
+		               "the ramp is compressed onto those. A Quality or input size change retries.",
+		               held, MegaBytes( HistoryBytes() ), neededFrames, held / static_cast< double >( std::max( fps.Fps(), 1.0f ) ), fps.Fps() );
+	FFGLLog::LogToHost( buf );
+}
+
+std::vector< SlitScanPlugin::UniformForTests > SlitScanPlugin::UniformLocationsForTests() const
+{
+	return { { "MaxUV", loc.maxUV }, { "PictureSize", loc.pictureSize }, { "HistoryFrames", loc.historyFrames },
+		     { "RingHead", loc.ringHead }, { "RingLength", loc.ringLength }, { "MapMode", loc.mapMode },
+		     { "Reverse", loc.reverse }, { "CurveExponent", loc.curveExponent }, { "Steps", loc.steps },
+		     { "Center", loc.center }, { "Mix", loc.mix }, { "capture/MaxUV", captureMaxUVLoc } };
 }
 
 void SlitScanPlugin::FreeStorage()
@@ -433,6 +469,7 @@ void SlitScanPlugin::ReplaceStorage( int width, int height, int neededFrames )
 	std::vector< GLuint > newTextures;
 	std::vector< int >    newSizes;
 	int                   allocated = 0;
+	bool                  failed    = false;
 	for( ;; )
 	{
 		const int layers = slit::NextChunkLayers( static_cast< int >( newSizes.size() ), allocated, depth, budget, maxArrayLayers );
@@ -440,7 +477,10 @@ void SlitScanPlugin::ReplaceStorage( int width, int height, int neededFrames )
 			break;
 		const GLuint texture = CreateChunk( layers, width, height );
 		if( texture == 0 )
+		{
+			failed = true;
 			break;
+		}
 		newTextures.push_back( texture );
 		newSizes.push_back( layers );
 		allocated += layers;
@@ -478,7 +518,7 @@ void SlitScanPlugin::ReplaceStorage( int width, int height, int neededFrames )
 	chunkSizes       = newSizes;
 	storageWidth     = width;
 	storageHeight    = height;
-	allocationFailed = false;
+	allocationFailed = failed;// po neuspehu ne poskusa vsak okvir znova
 	lastClampLogged  = -1;
 
 	char buf[ 240 ];
@@ -486,6 +526,8 @@ void SlitScanPlugin::ReplaceStorage( int width, int height, int neededFrames )
 	               oldWidth, oldHeight, width, height, static_cast< int >( copies.size() ), static_cast< int >( newSizes.size() ),
 	               allocated, MegaBytes( slit::FrameBytes( width, height ) * static_cast< std::uint64_t >( allocated ) ) );
 	FFGLLog::LogToHost( buf );
+	if( failed )
+		LogAllocationFailure( neededFrames );
 }
 
 void SlitScanPlugin::UpdateStorage( double now, int width, int height, int neededFrames )
@@ -531,6 +573,11 @@ void SlitScanPlugin::UpdateStorage( double now, int width, int height, int neede
 	resizePendingSince = -1.0;
 	if( chunkTextures.empty() )
 	{
+		// Brez zgodovine ni kaj preseliti: nova Quality takoj ponovno poskusi
+		// alokacijo, ki je prej spodletela (sicer bi efekt ostal neaktiven
+		// do spremembe velikosti vhoda).
+		if( allocationFailed && ( w != storageWidth || h != storageHeight ) )
+			allocationFailed = false;
 		storageWidth  = w;
 		storageHeight = h;
 	}
@@ -550,6 +597,7 @@ void SlitScanPlugin::UpdateStorage( double now, int width, int height, int neede
 	if( texture == 0 )
 	{
 		allocationFailed = true;
+		LogAllocationFailure( neededFrames );
 		return;
 	}
 	const int first = history.Capacity();

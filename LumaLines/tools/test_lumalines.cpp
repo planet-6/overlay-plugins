@@ -288,7 +288,8 @@ public:
 
 	void Upload( const Picture& p )
 	{
-		std::vector< std::uint8_t > bytes( W * H * 4 );
+		std::vector< std::uint8_t >& bytes = uploaded;// shranjeno za primerjavo z izhodom
+		bytes.assign( W * H * 4, 0 );
 		for( int i = 0; i < W * H; ++i )
 		{
 			Rgba c = p.px[ ( H - 1 - i / W ) * W + i % W ];// top-down -> GL bottom-up
@@ -449,7 +450,7 @@ public:
 
 	const int                   W, H, HW, HH;
 	LumaLinesPlugin             plugin;
-	std::vector< std::uint8_t > pixels;
+	std::vector< std::uint8_t > pixels, uploaded;
 	bool                        hostStateKept = true;
 	bool                        glError       = false;
 	GLuint                      inputTex = 0, outTex = 0, hostTex = 0, hostFbo = 0, hostVao = 0;
@@ -528,6 +529,25 @@ static void TestPlugin()
 		return;
 	}
 	const int W = h.W, H = h.H;
+
+	// -- Vsaka lokacija uniforme, shranjena ob InitGL, je veljavna (ni -1) --
+	// -1 bi pomenil, da glUniform tiho ne naredi nic. Namenoma neuporabljenih
+	// imen ni; ce se kdaj pojavi, ga dodaj v kUnused z razlogom.
+	{
+		const std::vector< std::string > kUnused = {};
+		int                              missing = 0;
+		for( const auto& u : h.plugin.UniformLocationsForTests() )
+		{
+			const std::string key = std::string( u.shader ) + "/" + u.name;
+			if( u.location < 0 && std::find( kUnused.begin(), kUnused.end(), key ) == kUnused.end() )
+			{
+				std::printf( "  uniform %s: location -1\n", key.c_str() );
+				++missing;
+			}
+		}
+		CHECK( missing == 0 );
+		CHECK( h.plugin.UniformLocationsForTests().size() == 37 );
+	}
 
 	// -- Defaults are what the panel says --
 	CHECK_NEAR( h.plugin.GetFloatParameter( P_LINES ), 100.0, 1e-6 );
@@ -676,6 +696,18 @@ static void TestPlugin()
 	CHECK( h.Frame( red ) );
 	CHECK( lineMax( 2 ) > 0.95f );
 	CHECK( lineMax( 0 ) < 0.05f );
+	// Tint Alpha 50 %: premultiplicirana crta s polovicno pokritostjo. Na crnem
+	// ozadju pol modre, na prozornem tudi alfa pol.
+	h.Set( P_TINT_ALPHA, 0.5f );
+	CHECK( h.Frame( red ) );
+	CHECK_NEAR( lineMax( 2 ), 0.5, 0.03 );
+	CHECK( lineMax( 0 ) < 0.05f );
+	h.Set( P_BACKGROUND, 2.0f );
+	CHECK( h.Frame( red ) );
+	CHECK_NEAR( lineMax( 3 ), 0.5, 0.03 );
+	CHECK_NEAR( lineMax( 2 ), 0.5, 0.03 );
+	h.Set( P_BACKGROUND, 0.0f );
+	h.Set( P_TINT_ALPHA, 1.0f );
 	h.Set( P_COLOR, 0.0f );
 	h.Set( P_THICKNESS, 1.0f );
 
@@ -854,8 +886,10 @@ static double Median( std::vector< double > v )
 
 static void TimingAt( int w, int hgt )
 {
-	Harness h( w, hgt );
-	if( !h.Init() )
+	Harness    h( w, hgt );
+	const bool inited = h.Init();
+	CHECK( inited );// brez tega bi meritev tiho izostala
+	if( !inited )
 		return;
 	const Picture face = FacePicture( h.W, h.H );
 	h.Upload( face );
@@ -867,20 +901,22 @@ static void TimingAt( int w, int hgt )
 	ProcessOpenGLStruct gl   = { 1, &list, h.hostFbo };
 
 	std::printf( "  %dx%d                              map  skirts  lines   glow  output |  total GPU  CPU call\n", w, hgt );
+	// Vsak ProcessOpenGL mora uspeti: cas neuspelega klica ni cas efekta.
 	auto measure = [ & ]( const char* label ) {
 		glBindFramebuffer( GL_FRAMEBUFFER, h.hostFbo );
 		glViewport( 0, 0, w, hgt );
 		const int frames = 41;
+		bool      ok     = true;
 		h.plugin.profilePasses = false;
 		for( int i = 0; i < 5; ++i )
-			h.plugin.ProcessOpenGL( &gl );
+			ok = h.plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && ok;
 		glFinish();
 		std::vector< double > total, cpu;
 		for( int i = 0; i < frames; ++i )
 		{
 			glBeginQuery( GL_TIME_ELAPSED, query );
 			const auto t0 = std::chrono::steady_clock::now();
-			h.plugin.ProcessOpenGL( &gl );
+			ok            = h.plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && ok;
 			const auto t1 = std::chrono::steady_clock::now();
 			glEndQuery( GL_TIME_ELAPSED );
 			GLuint64 ns = 0;
@@ -892,17 +928,25 @@ static void TimingAt( int w, int hgt )
 		std::vector< double > pass[ LumaLinesPlugin::kProfilePassCount ];
 		for( int i = 0; i < frames; ++i )
 		{
-			h.plugin.ProcessOpenGL( &gl );
+			ok = h.plugin.ProcessOpenGL( &gl ) == FF_SUCCESS && ok;
 			for( int p = 0; p < LumaLinesPlugin::kProfilePassCount; ++p )
 				pass[ p ].push_back( h.plugin.passMs[ p ] );
 		}
 		h.plugin.profilePasses = false;
+		CHECK( ok );
 		std::printf( "  %-32s %5.2f  %6.2f %6.2f %6.2f  %6.2f |  %6.2f ms  %5.3f ms\n", label,
 		             Median( pass[ 0 ] ), Median( pass[ 1 ] ), Median( pass[ 2 ] ), Median( pass[ 3 ] ), Median( pass[ 4 ] ),
 		             Median( total ), Median( cpu ) );
 	};
 
 	measure( "default (100, hide, glow 30)" );
+	{
+		// Privzete nastavitve: izmerjena je bila prava pot, izhod ni vhod.
+		std::vector< std::uint8_t > out( static_cast< size_t >( w ) * hgt * 4 );
+		glBindFramebuffer( GL_FRAMEBUFFER, h.hostFbo );
+		glReadPixels( 0, 0, w, hgt, GL_RGBA, GL_UNSIGNED_BYTE, out.data() );
+		CHECK( out != h.uploaded );
+	}
 	h.Set( P_LINES, 240.0f );
 	measure( "240 lines" );
 	h.Set( P_LINES, 480.0f );
