@@ -1008,7 +1008,7 @@ static void TestAllocationFailure()
 		f.Set( P_QUALITY, 40.0f + static_cast< float >( i % 30 ) * 2.0f );
 		f.Frame( NumberFrame( n ), 1.0 / 60.0, -1, -1, false );
 	}
-	CHECK( LogLinesContaining( "INACTIVE" ) <= 2 );// najvec en poskus vec, ne 60
+	CHECK( LogLinesContaining( "INACTIVE" ) == 1 );// med premikanjem noben poskus
 	const int afterDrag = LogLinesContaining( "INACTIVE" );
 	// Vrednost se umiri: tocno en poskus za to vrednost, potem mir.
 	f.Set( P_QUALITY, 66.0f );
