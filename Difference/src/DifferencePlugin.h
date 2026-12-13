@@ -37,16 +37,29 @@ public:
 	// Test hook: tools/test_difference.cpp drives time by hand so a decay test
 	// does not depend on how fast the machine renders. Never set in Arena.
 	void SetClockForTests( std::function< double() > clock );
+	// Test hook: true, ko ima sled vse tri kanale (izhod Difference), false pri
+	// enokanalni sledi (Clip in Mask). tools/test_difference.cpp preveri, da
+	// plugin drži le sled, ki jo trenutni izhod potrebuje, in da stare oblike
+	// po menjavi ne obdrži.
+	bool TrailIsRgbForTests() const { return trailIsRgb; }
+	bool RetiredTrailHeldForTests() const { return retiredTrail[ 0 ] != 0 || retiredTrail[ 1 ] != 0; }
+	// Test hook: naslednje menjave oblike sledi naj spodletijo (nova sled brez
+	// pomnilnika, FBO nepopoln), kot bi ob pomanjkanju VRAM.
+	void FailTrailAllocationForTests( bool fail ) { failTrailAllocationForTests = fail; }
 
 private:
 	void   AddRangedParam( unsigned int index, const char* name, float defaultValue, float lo, float hi );
 	void   UpdateDecayDisplayName();
 	double NowSeconds() const;
-	bool   EnsureBuffers( int width, int height );
+	bool   EnsureBuffers( int width, int height, bool rgbTrail );
+	void   SwitchTrailFormat( bool rgbTrail );
+	bool   AttachTrails( bool warnIfIncomplete );
+	void   ReleaseRetiredTrails();
 	void   ReleaseBuffers();
 	void   ClearTrails();
 
-	ffglex::FFGLShader     accumShader;// difference + trail, into the float buffer
+	ffglex::FFGLShader     accumShader;      // razlika + sled, v RGBA16F buffer (izhod Difference)
+	ffglex::FFGLShader     accumSingleShader;// isto, a shrani le najmočnejši kanal v R16F (Clip, Mask)
 	ffglex::FFGLShader     copyShader; // vhod -> buffer prejšnje sličice po ponastavitvi; vhod -> gostitelj pri Mix 0
 	ffglex::FFGLShader     outputShader;// trail -> what the host sees
 	ffglex::FFGLScreenQuad quad;
@@ -54,10 +67,12 @@ private:
 	// Uniform locations, looked up once at InitGL. The SDK's Set( name, ... )
 	// calls glGetUniformLocation on every call -- a dozen driver lookups a
 	// frame for names that never change.
-	struct
+	struct AccumLocations
 	{
 		GLint maxUV = -1, texelSize = -1, threshold = -1, gain = -1, softness = -1, keep = -1;
-	} accumLoc;
+	};
+	AccumLocations accumLoc;      // za accumShader
+	AccumLocations accumSingleLoc;// za accumSingleShader
 	struct
 	{
 		GLint maxUV = -1, outputMode = -1, mix = -1;
@@ -70,7 +85,21 @@ private:
 	GLuint fbo         = 0;            // le po ponastavitvi (brisanje, kopija v previous[])
 	GLuint trailFbo[ 2 ] = { 0, 0 };   // trail[ i ] + previous[ i ], pripeta enkrat ob alokaciji
 	GLuint previous[ 2 ] = { 0, 0 };  // last frame's input, RGBA8, ping-pong like trail[]
-	GLuint trail[ 2 ]  = { 0, 0 };    // ping-pong, RGBA16F: an 8-bit trail stalls when x * 0.97 rounds back to x
+	// Ping-pong sled, polovične float vrednosti (8-bitna obstane, ker x * 0.97
+	// zaokroži nazaj v x). Izhod Difference rabi barvno sled (RGBA16F); Clip in
+	// Mask bereta le njen najmočnejši kanal, zato zanju hranimo samo tega (R16F,
+	// četrtina pomnilnika in prometa). Ob menjavi izhoda se sled prenese:
+	// retiredTrail[] je stara oblika, prebrana le še v prvi sličici po menjavi.
+	GLuint trail[ 2 ]        = { 0, 0 };
+	GLuint retiredTrail[ 2 ] = { 0, 0 };
+	bool   trailIsRgb        = false;
+	// Menjava oblike je spodletela (ni pomnilnika): sled ostane v stari obliki
+	// in se znova poskusi šele, ko se izhod spet spremeni ali se spremeni
+	// velikost, ne vsako sličico. Opozorilo se zapiše enkrat.
+	bool switchFailed               = false;
+	bool switchFailedWantRgb        = false;
+	bool loggedSwitchFailed         = false;
+	bool failTrailAllocationForTests = false;
 	int    current     = 0;           // which trail[] / previous[] hold the latest result
 	int    bufferWidth = 0, bufferHeight = 0;
 	bool   needReset   = true;

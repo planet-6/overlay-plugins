@@ -2,8 +2,10 @@
 // needs the picture's highlights (it replaced a full-res trail pass and a
 // separate prefilter; full-res RGBA16F traffic was the largest cost):
 //
-//   location 0  Trail    = max( Current, previous Trail * Keep )
-//   location 1  Current  = this frame's highlights (input * HighlightMask)
+//   location 0  Trail      = max( Current, previous Trail * Keep )
+//   location 1  Afterimage = max( Trail - Current, 0 ), kjer je Current svetli
+//                 del te sličice (input * HighlightMask): kar sled pokaže čez
+//                 to sličico, zato izhod bere eno teksturo
 //   location 2  Pyramid  = level 0 of the glow / halation pyramid:
 //                 rgb  the highlight colour (this frame, or the afterimage
 //                      where it is still above Threshold), for the glow
@@ -11,11 +13,11 @@
 //                      mask^2, so halation starts later than the glow (only
 //                      hot sources make it)
 //
-// The output lightens with max( Trail - Current, 0 ): only the afterimage
-// beyond what this frame already shows, so a still picture is unchanged exactly (both
-// textures hold the same half-floats) and the half resolution never shows as
-// a blurred copy of the picture's own highlights -- only the trail itself is
-// softened (by the 4x4 box), and a trail is a motion smear anyway.
+// Izhod posvetli z Afterimage: le kar sled pokaže čez to, kar ta sličica že
+// kaže. Zato je mirna slika točno nespremenjena (tam je Trail enak Current,
+// razlika je 0), polovična ločljivost pa se nikoli ne pokaže kot zamegljena
+// kopija svetlih delov same slike: zmehča se (s škatlo 4x4) le sled, ki je
+// tako ali tako zamaz gibanja.
 //
 // Four bilinear taps at +-1 picture texel around a 2x2 block centre: each tap
 // averages 2x2 pixels, so this is a 4x4 box -- no shimmer when a thin bright
@@ -34,7 +36,7 @@ uniform float Knee;
 
 in vec2 uv;
 layout( location = 0 ) out vec4 TrailOut;
-layout( location = 1 ) out vec4 CurrentOut;
+layout( location = 1 ) out vec4 AfterimageOut;
 layout( location = 2 ) out vec4 PyramidOut;
 
 void Tap( vec2 p, inout vec4 bright, inout float halo )
@@ -73,7 +75,10 @@ void main()
 		halo += Luma( excess ) * trailMask;
 	}
 
-	TrailOut   = trail;
-	CurrentOut = current;
+	TrailOut = trail;
+	// Razlika v float32, preden se zaokroži v half: prej sta bili zaokroženi
+	// obe teksturi in odštete šele v izhodu. Razlika je do 1/255 na zelo
+	// redkih kanalih (izmerjeno), izhod pa bere eno polločljivostno teksturo manj.
+	AfterimageOut = max( trail - current, 0.0 );
 	PyramidOut = vec4( glow, halo );
 }

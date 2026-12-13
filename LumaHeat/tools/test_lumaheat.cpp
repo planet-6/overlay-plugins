@@ -755,6 +755,20 @@ static void TestPlugin()
 	h.Frame( squareAt( 20 ), dt );
 	CHECK_NEAR( h.At( 110, 40, 0 ), 0.3, 1.5 / 255.0 );
 	CHECK_NEAR( h.At( 30, 40, 0 ), 0.6, 1.5 / 255.0 );
+	// Mix 0 ustavi vse delo, tudi gibanje: premik med Mix 0 ne pusti toplote,
+	// in ko se Mix vrne, toplota začne na novo (prva sličica ne primerja s
+	// sličico izpred Mix 0, zato tudi tam nič ne "se premakne").
+	for( int i = 0; i < 60; ++i )
+		h.Frame( squareAt( 20 ), dt );
+	h.Set( P_MIX, 0.0f );
+	h.Frame( squareAt( 60 ), dt );
+	h.Frame( squareAt( 60 ), dt );
+	h.Set( P_MIX, 100.0f );
+	h.Frame( squareAt( 60 ), dt );
+	CHECK_NEAR( h.At( 30, 40, 0 ), 0.3, 1.5 / 255.0 );// staro mesto: brez toplote
+	CHECK_NEAR( h.At( 70, 40, 0 ), 0.6, 1.5 / 255.0 );// novo mesto: brez toplote
+	h.Frame( squareAt( 20 ), dt );// premik po vrnitvi pa spet greje
+	CHECK( h.At( 30, 40, 0 ) > 0.99f );
 	// The same at the default Blur, where the luminance work runs at half
 	// resolution: still the same picture after a second, heat where it moved.
 	h.Set( P_BLUR, 4.0f );

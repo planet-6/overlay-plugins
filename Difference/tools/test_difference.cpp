@@ -469,6 +469,85 @@ static void TestPlugin()
 	CHECK( h.At( 80, 45, 1 ) < 0.01f );
 	CHECK( h.At( 80, 45, 2 ) < 0.01f );
 
+	// -- Sled le v obliki, ki jo izhod potrebuje: barvna za Difference,
+	// enokanalna (R16F) za Clip in Mask; ob menjavi se nadaljuje --
+	CHECK( h.plugin.TrailIsRgbForTests() );
+	CHECK( !h.plugin.RetiredTrailHeldForTests() );
+	{
+		auto redAt = []( int x ) {
+			Picture p;
+			p.Rect( x, 30, 20, 20, { 1.0f, 0.0f, 0.0f, 1.0f } );
+			return p;
+		};
+		const double keep1 = std::pow( 0.01, dt / 0.5 );// ena sličica pri Decay 0.5 s
+		h.Set( P_DECAY, 0.5f );
+		h.Set( P_UNIT, 1.0f );// sekunde (prejšnji testi so pustili Beats)
+		h.Set( P_OUTPUT, 2.0f );
+		h.Frame( redAt( 20 ), dt );
+		h.Frame( redAt( 50 ), dt );
+		CHECK( !h.plugin.TrailIsRgbForTests() );
+		CHECK( !h.plugin.RetiredTrailHeldForTests() );
+		CHECK( h.Max( 25, 40 ) > 0.95f );// staro mesto: rdeča -> siva je gibanje
+		for( int i = 0; i < 5; ++i )
+			h.Frame( redAt( 50 ), dt );
+		const float faded = h.Max( 25, 40 );
+		CHECK( faded > 0.3f && faded < 0.9f );
+		// Mask -> Difference: sled se nadaljuje kot siva enake jakosti (barvna
+		// bi bila ( 1, 0.78, 0.78 ) * jakost), ne izgine.
+		h.Set( P_OUTPUT, 1.0f );
+		h.Frame( redAt( 50 ), dt );
+		CHECK( h.plugin.TrailIsRgbForTests() );
+		CHECK( !h.plugin.RetiredTrailHeldForTests() );
+		const float r = h.At( 25, 40, 0 );
+		CHECK_NEAR( h.At( 25, 40, 1 ), r, 1.0 / 255.0 );
+		CHECK_NEAR( h.At( 25, 40, 2 ), r, 1.0 / 255.0 );
+		CHECK_NEAR( r, faded * keep1, 0.01 );
+		// Difference -> Mask: najmočnejši kanal barvne sledi, točno naprej.
+		h.Set( P_OUTPUT, 2.0f );
+		h.Frame( redAt( 50 ), dt );
+		CHECK( !h.plugin.TrailIsRgbForTests() );
+		CHECK( !h.plugin.RetiredTrailHeldForTests() );
+		CHECK_NEAR( h.Max( 25, 40 ), r * keep1, 0.01 );
+		// Clip <-> Mask ne menja oblike.
+		h.Set( P_OUTPUT, 0.0f );
+		h.Frame( redAt( 50 ), dt );
+		CHECK( !h.plugin.TrailIsRgbForTests() );
+		// Menjava, ki ne dobi pomnilnika (kot ob polnem VRAM): sled ostane
+		// enokanalna, izhod Difference jo pokaže sivo (nikoli smeti),
+		// opozorilo enkrat, brez ponovnega poskusa vsako sličico.
+		h.Frame( redAt( 20 ), dt );
+		h.Frame( redAt( 50 ), dt );
+		Logs().clear();
+		h.plugin.FailTrailAllocationForTests( true );
+		h.Set( P_OUTPUT, 1.0f );
+		h.Frame( redAt( 50 ), dt );
+		CHECK( !h.plugin.TrailIsRgbForTests() );
+		CHECK( !h.plugin.RetiredTrailHeldForTests() );
+		const float grey = h.At( 25, 40, 0 );
+		CHECK( grey > 0.5f );// sled je še tu
+		CHECK_NEAR( h.At( 25, 40, 1 ), grey, 1.0 / 255.0 );
+		CHECK_NEAR( h.At( 25, 40, 2 ), grey, 1.0 / 255.0 );
+		for( int i = 0; i < 3; ++i )
+			h.Frame( redAt( 50 ), dt );
+		int warnings = 0;
+		for( const std::string& line : Logs() )
+			warnings += line.find( "WARNING could not allocate the colour trail" ) != std::string::npos;
+		CHECK( warnings == 1 );
+		// Pomnilnik spet na voljo: nov poskus šele ob naslednji menjavi izhoda.
+		h.plugin.FailTrailAllocationForTests( false );
+		h.Frame( redAt( 50 ), dt );
+		CHECK( !h.plugin.TrailIsRgbForTests() );
+		h.Set( P_OUTPUT, 2.0f );
+		h.Frame( redAt( 50 ), dt );
+		h.Set( P_OUTPUT, 1.0f );
+		h.Frame( redAt( 50 ), dt );
+		CHECK( h.plugin.TrailIsRgbForTests() );
+		CHECK( !h.glError );
+		h.Set( P_OUTPUT, 1.0f );
+		h.Set( P_DECAY, 0.0f );
+		h.Set( P_UNIT, 2.0f );
+	}
+
 	// -- Mix 0 is the untouched input --
 	h.Set( P_MIX, 0.0f );
 	h.Set( P_OUTPUT, 0.0f );

@@ -16,11 +16,11 @@ were learned there the hard way.
 
 | Folder | Arena name | ID | Tests | GPU at 1080p, defaults (M3 Pro, after the 2026-12-02 review) |
 |---|---|---|---|---|
-| `Difference/` | P6 Overlay Diff | `P6DF` | 95 | ~2.4× a plain copy pass (2 passes) |
+| `Difference/` | P6 Overlay Diff | `P6DF` | 119 | ~2.4× a plain copy pass (2 passes) |
 | `Film/` | P6 Overlay Film | `P6FM` | 194 | ~0.8 ms (was 1.2–1.4) |
 | `Displace/` | P6 Overlay Fluid | `P6DP` | 199 | ~0.3 ms; heavy Smear ~0.9 |
 | `SlitScan/` | P6 Overlay Slit | `P6SS` | 275 | ~0.5 ms, 303 MB VRAM |
-| `LumaHeat/` | P6 Overlay Heat | `P6LH` | 303 | ~0.3 ms |
+| `LumaHeat/` | P6 Overlay Heat | `P6LH` | 306 | ~0.3 ms |
 | `Painting/` | P6 Overlay Paint | `P6PT` | 202 | ~0.8 ms at Quarter (was 2.5 at Half); Full ~3.5 |
 | `LumaLines/` | P6 Overlay Lines | `P6LL` | 306 | ~1.0 ms (was 2.8); 480 lines ~2.4 |
 | `LumaPoints/` | P6 Overlay Point | `P6LP` | 293 | ~0.5 ms; Density 480 ~0.9 |

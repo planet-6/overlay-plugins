@@ -91,8 +91,10 @@ a `FF_TYPE_STANDARD` slider, never an integer stepper.
   on transparency gets its glow). Colour never exceeds alpha (tested).
 - **Trails store only highlights, at half resolution**, and the output
   lightens with `max( trail - current, 0 )`, where `current` is this frame's
-  highlights computed in the same pass at the same resolution. A still picture
-  is therefore untouched *exactly* (both textures hold the same half-floats),
+  highlights computed in the same pass at the same resolution; since round 2
+  that difference is stored (the `afterimage` texture) instead of `current`.
+  A still picture is therefore untouched *exactly* (the trail is `current`
+  there and the difference 0),
   and the half resolution can never show as a blurred copy of the picture's
   own highlights — only the afterimage itself is softened, by the 4×4 box,
   which on a motion trail reads as motion blur. Until the optimisation pass
@@ -227,9 +229,9 @@ target first**: each pass overwrites every texel, and the clear spares the tile
 GPU loading the old contents (48 bytes a half-res pixel in the highlights
 pass). 1080p defaults 0.75 -> 0.65 ms; 4K (lowest p10 of 7 rounds on a busy
 GPU) defaults 2.36 -> 2.19, trails only 1.45 -> 1.27, glow only 1.73 -> 1.52.
-Not kept: storing `trail - current` instead of `current` (the output would
-read one half-res texture less, ~5 % at 4K) changed 0.002 % of channels by
-1/255.
+Storing `trail - current` instead of `current` was not kept in this pass
+(0.002 % of channels changed by 1/255); round 2 measured it again and kept it,
+below.
 
 Already optimal, left alone: grain (a branch on a uniform, ~0.07 ms at
 1080p when on, nothing when off); no per-frame allocation (buffers are
@@ -264,6 +266,31 @@ Snapshots in `build/tests/`: `00_input`, `01_defaults`, `02`/`03` grain,
 `07_defaults_trails_moving`, `08_strong`, `10_defaults_1080p`,
 `11_defaults_1080p_crop` (1:1 crop around the white disc — judge grain and
 halation there, not on the 320×180 ones).
+
+**Round 2 (2026-12-13)** (A/B against HEAD, alternated 5 rounds at 1080p
+and 6 at 4K; GPU ms, medians):
+
+| | 1080p HEAD | 1080p now | 4K HEAD | 4K now |
+|---|---|---|---|---|
+| trails only | 0.32 | 0.29 | 1.31 | 1.17 |
+| defaults | 0.65 | 0.64 | 2.23 | 2.17 |
+| glow only, grain only, all off | | same | | same |
+
+- **The highlights pass stores `max( trail - current, 0 )`** (output 1, the
+  `afterimage` texture, same size and format as the `current` texture it
+  replaces) and the output pass reads that one half-res texture instead of
+  the trail and `current`: trails only -9 % at 1080p, -11 % at 4K, defaults
+  -3 % at 4K. VRAM unchanged. The subtraction now happens in float32 before
+  rounding to half instead of after: measured against HEAD over 30-40 moving
+  frames at 1080p and 4K, at most 1/255 on 0.001-0.003 % of channels
+  (defaults, maximum, trails only, Mix 50); every other setting identical.
+- **Tried and dropped: clearing the host's target before the output pass**
+  (viewport-limited, only when provably lossless). A `GL_TIME_ELAPSED` A/B
+  showed ~0.12-0.14 ms less on Mix 0 / bypass paths, but wall time with no
+  timer query (clear toggled every other frame in one process, glFinish,
+  1000+ frames per case) did not improve on any path at 1080p or 4K
+  (isolated frames within +-0.01 ms; back-to-back Mix 0 frames 0.01 ms
+  slower at 4K): the timer query, not the GPU, was what the clear changed.
 
 ## Overlap with Arena
 

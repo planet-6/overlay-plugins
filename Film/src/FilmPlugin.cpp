@@ -356,8 +356,7 @@ void FilmPlugin::CacheUniformLocations()
 	{
 		ScopedShaderBinding bind( outputShader.GetGLID() );
 		glUniform1i( loc( outputShader, "InputTexture" ), 0 );
-		glUniform1i( loc( outputShader, "TrailTexture" ), 1 );
-		glUniform1i( loc( outputShader, "CurrentTexture" ), 2 );
+		glUniform1i( loc( outputShader, "AfterimageTexture" ), 1 );
 		glUniform1i( loc( outputShader, "BloomFine" ), 3 );
 		glUniform1i( loc( outputShader, "BloomCoarse" ), 4 );
 	}
@@ -397,14 +396,14 @@ bool FilmPlugin::EnsureBuffers( int width, int height )
 	// highlights it is compared with.
 	trail[ 0 ]        = makeTarget( levelWidth[ 0 ], levelHeight[ 0 ] );
 	trail[ 1 ]        = makeTarget( levelWidth[ 0 ], levelHeight[ 0 ] );
-	currentHighlights = makeTarget( levelWidth[ 0 ], levelHeight[ 0 ] );
+	afterimage        = makeTarget( levelWidth[ 0 ], levelHeight[ 0 ] );
 
 	// Prehod svetlih delov piše na izhode 0..2 sled (ping-pong), to sličico in
 	// nivo 0; vsak nabor, ki ga uporablja, ima svoj FBO.
 	for( int n = 0; n < 2; ++n )
 	{
-		highlightFbo[ n ]  = MakeFbo( trail[ n ], currentHighlights, down[ 0 ] );// Trails in Glow/Halation
-		trailsOnlyFbo[ n ] = MakeFbo( trail[ n ], currentHighlights );
+		highlightFbo[ n ]  = MakeFbo( trail[ n ], afterimage, down[ 0 ] );// Trails in Glow/Halation
+		trailsOnlyFbo[ n ] = MakeFbo( trail[ n ], afterimage );
 		trailClearFbo[ n ] = MakeFbo( trail[ n ] );
 	}
 	bloomOnlyFbo = MakeFbo( 0, 0, down[ 0 ] );
@@ -454,7 +453,7 @@ void FilmPlugin::ReleaseBuffers()
 	upFbo.clear();
 	release( trail[ 0 ] );
 	release( trail[ 1 ] );
-	release( currentHighlights );
+	release( afterimage );
 	for( GLuint& texture : down )
 		release( texture );
 	for( GLuint& texture : up )
@@ -643,9 +642,7 @@ FFResult FilmPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		ScopedSamplerActivation activate0( 0 );
 		Scoped2DTextureBinding  bind0( input.Handle );
 		ScopedSamplerActivation activate1( 1 );
-		Scoped2DTextureBinding  bind1( trail[ current ] );
-		ScopedSamplerActivation activate2( 2 );
-		Scoped2DTextureBinding  bind2( currentHighlights );
+		Scoped2DTextureBinding  bind1( afterimage );
 		ScopedSamplerActivation activate3( 3 );
 		Scoped2DTextureBinding  bind3( down[ 0 ] );
 		ScopedSamplerActivation activate4( 4 );

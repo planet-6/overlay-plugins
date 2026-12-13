@@ -540,13 +540,18 @@ FFResult LumaHeatPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	if( width <= 0 || height <= 0 )
 		return FF_FAIL;
 
+	// Mix 0: izhod je vhod, zato ne delamo ničesar drugega (kot Difference,
+	// Datamosh in Film). Tudi svetlost in gibanje se ustavita; ko se Mix vrne,
+	// toplota gibanja začne na novo (prejšnja svetlost je zastarela, sled se
+	// pobriše), namesto da bi primerjala s sličico izpred Mix 0.
+	const bool bypass   = mix <= 0.0f;
 	const bool noBlur   = blur < 0.01f;
-	const bool motionOn = motion > 0.0f;
+	const bool motionOn = !bypass && motion > 0.0f;
 	// With no blur and no motion the luminance needs no buffer at all: the
 	// output pass takes it straight from the input. That skips a full-
 	// resolution pass (~0.1 ms at 1080p) and leaves the buffers unallocated
 	// until Blur or Motion is turned up.
-	const bool lumaPass = !noBlur || motionOn;
+	const bool lumaPass = !bypass && ( !noBlur || motionOn );
 
 	// Crossing kHalfResBlur reallocates, which resets the motion heat once --
 	// the same as a resize. Only visible with Motion up while Blur is animated

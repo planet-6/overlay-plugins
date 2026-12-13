@@ -1,5 +1,7 @@
 // What the host sees. The trail is per channel; its strongest channel is the
 // "how much moved here" mask, so a red-only change still counts as movement.
+// Za Clip in Mask plugin hrani le ta najmočnejši kanal (R16F, bran kot
+// r, r, r), zato isti max( r, g, b ) spodaj da isto masko.
 //
 //   0 Clip       -- the clip itself, only where it moved; black elsewhere
 //   1 Difference -- the coloured difference trail (the classic frame-diff look)

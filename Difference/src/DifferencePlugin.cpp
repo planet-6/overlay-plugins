@@ -55,7 +55,7 @@ int RoundToInt( float value )
 	return static_cast< int >( std::lround( value ) );
 }
 
-GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum type )
+GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum format, GLenum type )
 {
 	GLuint texture = 0;
 	glGenTextures( 1, &texture );
@@ -64,7 +64,22 @@ GLuint MakeTexture( int width, int height, GLint internalFormat, GLenum type )
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-	glTexImage2D( GL_TEXTURE_2D, 0, internalFormat, width, height, 0, GL_RGBA, type, nullptr );
+	glTexImage2D( GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, nullptr );
+	return texture;
+}
+
+// Sled v obliki, ki jo potrebuje izhod: RGBA16F za Difference, R16F za Clip in
+// Mask. Enokanalna se bere kot ( r, r, r, 1 ) (preklop kanalov v teksturi):
+// izhodni shader iz nje dobi isto masko max( r, g, b ) = r, prehod sledi pa
+// ob menjavi v Difference sivo sled enake jakosti, brez posebnega prehoda.
+GLuint MakeTrailTexture( int width, int height, bool rgb )
+{
+	if( rgb )
+		return MakeTexture( width, height, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT );
+	const GLuint           texture = MakeTexture( width, height, GL_R16F, GL_RED, GL_HALF_FLOAT );
+	Scoped2DTextureBinding binding( texture );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED );
 	return texture;
 }
 
@@ -256,7 +271,9 @@ void DifferencePlugin::UpdateDecayDisplayName()
 FFResult DifferencePlugin::InitGL( const FFGLViewportStruct* vp )
 {
 	const std::string vert = kGLSLVersion + LoadShaderFile( "difference.vert" );
-	const std::string accumFrag  = kGLSLVersion + LoadShaderFile( "difference_accum.frag" );
+	const std::string accumSource = LoadShaderFile( "difference_accum.frag" );
+	const std::string accumFrag   = kGLSLVersion + accumSource;
+	const std::string accumSingleFrag = std::string( kGLSLVersion ) + "#define SINGLE_CHANNEL\n" + accumSource;
 	const std::string copyFrag   = kGLSLVersion + LoadShaderFile( "difference_copy.frag" );
 	const std::string outputFrag = kGLSLVersion + LoadShaderFile( "difference_output.frag" );
 
@@ -269,6 +286,7 @@ FFResult DifferencePlugin::InitGL( const FFGLViewportStruct* vp )
 	}
 
 	if( !accumShader.Compile( vert.c_str(), accumFrag.c_str() ) ||
+	    !accumSingleShader.Compile( vert.c_str(), accumSingleFrag.c_str() ) ||
 	    !copyShader.Compile( vert.c_str(), copyFrag.c_str() ) ||
 	    !outputShader.Compile( vert.c_str(), outputFrag.c_str() ) )
 	{
@@ -286,17 +304,21 @@ FFResult DifferencePlugin::InitGL( const FFGLViewportStruct* vp )
 
 	// Constant uniforms (sampler units) are set once; the rest only have their
 	// locations cached. ScopedShaderBinding because glUniform needs the program bound.
+	// Obe različici prehoda sledi imata ista imena uniform.
+	for( int single = 0; single < 2; ++single )
 	{
-		ScopedShaderBinding bind( accumShader.GetGLID() );
-		accumShader.Set( "InputTexture", 0 );
-		accumShader.Set( "PreviousTexture", 1 );
-		accumShader.Set( "TrailTexture", 2 );
-		accumLoc.maxUV     = accumShader.FindUniform( "MaxUV" );
-		accumLoc.texelSize = accumShader.FindUniform( "TexelSize" );
-		accumLoc.threshold = accumShader.FindUniform( "Threshold" );
-		accumLoc.gain      = accumShader.FindUniform( "Gain" );
-		accumLoc.softness  = accumShader.FindUniform( "Softness" );
-		accumLoc.keep      = accumShader.FindUniform( "Keep" );
+		FFGLShader&     shader = single ? accumSingleShader : accumShader;
+		AccumLocations& loc    = single ? accumSingleLoc : accumLoc;
+		ScopedShaderBinding bind( shader.GetGLID() );
+		shader.Set( "InputTexture", 0 );
+		shader.Set( "PreviousTexture", 1 );
+		shader.Set( "TrailTexture", 2 );
+		loc.maxUV     = shader.FindUniform( "MaxUV" );
+		loc.texelSize = shader.FindUniform( "TexelSize" );
+		loc.threshold = shader.FindUniform( "Threshold" );
+		loc.gain      = shader.FindUniform( "Gain" );
+		loc.softness  = shader.FindUniform( "Softness" );
+		loc.keep      = shader.FindUniform( "Keep" );
 	}
 	{
 		ScopedShaderBinding bind( copyShader.GetGLID() );
@@ -316,27 +338,88 @@ FFResult DifferencePlugin::InitGL( const FFGLViewportStruct* vp )
 	return CFFGLPlugin::InitGL( vp );
 }
 
-bool DifferencePlugin::EnsureBuffers( int width, int height )
+bool DifferencePlugin::EnsureBuffers( int width, int height, bool rgbTrail )
 {
 	if( width == bufferWidth && height == bufferHeight && previous[ 0 ] != 0 )
+	{
+		if( rgbTrail == trailIsRgb )
+			switchFailed = false;// izhod je spet v obliki, ki jo sled ima
+		else if( !switchFailed || switchFailedWantRgb != rgbTrail )
+			SwitchTrailFormat( rgbTrail );
 		return true;
+	}
 
 	ReleaseBuffers();
+	switchFailed = false;
 	if( width <= 0 || height <= 0 )
 		return false;
 
-	previous[ 0 ] = MakeTexture( width, height, GL_RGBA8, GL_UNSIGNED_BYTE );
-	previous[ 1 ] = MakeTexture( width, height, GL_RGBA8, GL_UNSIGNED_BYTE );
-	trail[ 0 ]  = MakeTexture( width, height, GL_RGBA16F, GL_HALF_FLOAT );
-	trail[ 1 ]  = MakeTexture( width, height, GL_RGBA16F, GL_HALF_FLOAT );
+	previous[ 0 ] = MakeTexture( width, height, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE );
+	previous[ 1 ] = MakeTexture( width, height, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE );
+	trail[ 0 ]    = MakeTrailTexture( width, height, rgbTrail );
+	trail[ 1 ]    = MakeTrailTexture( width, height, rgbTrail );
+	trailIsRgb    = rgbTrail;
 	bufferWidth  = width;
 	bufferHeight = height;
 	needReset    = true;
 
 	// Vsak ping-pong cilj prehoda sledi ima svoj FBO z obema izhodoma,
-	// pripetima enkrat tukaj. Enkraten pregled ob (re)alokaciji, nikoli na
-	// sličico: nepopoln FBO bi tiho risal nikamor.
+	// pripetima enkrat tukaj (in ob menjavi oblike sledi).
 	glGenFramebuffers( 2, trailFbo );
+	AttachTrails( true );
+
+	char buf[ 128 ];
+	std::snprintf( buf, sizeof( buf ), "Difference: buffers %dx%d", width, height );
+	FFGLLog::LogToHost( buf );
+	return true;
+}
+
+// Izhod je preklopil med Difference in Clip/Mask: nova sled v potrebni obliki.
+// Stara ostane do konca te sličice (retiredTrail[]), ker jo prehod sledi
+// prebere še enkrat in tako prenese: iz barvne v enokanalno točno (max treh
+// kanalov, isti biti, kot bi jih dala barvna sled), iz enokanalne v barvno kot
+// sivo enake jakosti. Tako se sled ob menjavi nadaljuje, namesto da bi
+// izginila. Le ob menjavi izhoda, nikoli na sličico.
+//
+// Če nova sled ne dobi pomnilnika (FBO z njo ni popoln), ostane stara oblika
+// in z njo stara sled: izhod je pravilen (Difference iz enokanalne sledi
+// pokaže sivo, Clip in Mask iz barvne točno), nikoli smeti. Glasno enkrat.
+void DifferencePlugin::SwitchTrailFormat( bool rgbTrail )
+{
+	ReleaseRetiredTrails();
+	const int    width    = failTrailAllocationForTests ? 0 : bufferWidth;
+	const GLuint old[ 2 ] = { trail[ 0 ], trail[ 1 ] };
+	for( int i = 0; i < 2; ++i )
+		trail[ i ] = MakeTrailTexture( width, bufferHeight, rgbTrail );
+	if( !AttachTrails( false ) )
+	{
+		glDeleteTextures( 2, trail );
+		trail[ 0 ] = old[ 0 ];
+		trail[ 1 ] = old[ 1 ];
+		AttachTrails( true );
+		switchFailed        = true;
+		switchFailedWantRgb = rgbTrail;
+		if( !loggedSwitchFailed )
+		{
+			loggedSwitchFailed = true;
+			char buf[ 200 ];
+			std::snprintf( buf, sizeof( buf ), "Difference: WARNING could not allocate the %s trail (%dx%d) -- keeping the %s trail; retried only when Output or size changes",
+			               rgbTrail ? "colour" : "single-channel", bufferWidth, bufferHeight, rgbTrail ? "single-channel" : "colour" );
+			FFGLLog::LogToHost( buf );
+		}
+		return;
+	}
+	retiredTrail[ 0 ] = old[ 0 ];
+	retiredTrail[ 1 ] = old[ 1 ];
+	trailIsRgb        = rgbTrail;
+}
+
+// trail[ i ] in previous[ i ] na FBO i. Enkraten pregled ob (re)alokaciji ali
+// menjavi oblike, nikoli na sličico: nepopoln FBO bi tiho risal nikamor.
+// Vrne, ali sta oba popolna.
+bool DifferencePlugin::AttachTrails( bool warnIfIncomplete )
+{
+	bool complete = true;
 	for( int i = 0; i < 2; ++i )
 	{
 		ScopedFBOBinding bind( trailFbo[ i ], ScopedFBOBinding::RB_REVERT );
@@ -345,18 +428,23 @@ bool DifferencePlugin::EnsureBuffers( int width, int height )
 		const GLenum both[ 2 ] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
 		glDrawBuffers( 2, both );
 		const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
-		if( status != GL_FRAMEBUFFER_COMPLETE )
+		complete            = complete && status == GL_FRAMEBUFFER_COMPLETE;
+		if( status != GL_FRAMEBUFFER_COMPLETE && warnIfIncomplete )
 		{
 			char warn[ 128 ];
 			std::snprintf( warn, sizeof( warn ), "Difference: WARNING trail framebuffer incomplete (status 0x%04x)", static_cast< unsigned >( status ) );
 			FFGLLog::LogToHost( warn );
 		}
 	}
+	return complete;
+}
 
-	char buf[ 128 ];
-	std::snprintf( buf, sizeof( buf ), "Difference: buffers %dx%d", width, height );
-	FFGLLog::LogToHost( buf );
-	return true;
+void DifferencePlugin::ReleaseRetiredTrails()
+{
+	if( retiredTrail[ 0 ] != 0 || retiredTrail[ 1 ] != 0 )
+		glDeleteTextures( 2, retiredTrail );
+	retiredTrail[ 0 ] = 0;
+	retiredTrail[ 1 ] = 0;
 }
 
 void DifferencePlugin::ReleaseBuffers()
@@ -365,6 +453,7 @@ void DifferencePlugin::ReleaseBuffers()
 		glDeleteFramebuffers( 2, trailFbo );
 	trailFbo[ 0 ] = 0;
 	trailFbo[ 1 ] = 0;
+	ReleaseRetiredTrails();
 	glDeleteTextures( 2, previous );
 	glDeleteTextures( 2, trail );
 	previous[ 0 ] = 0;
@@ -407,7 +496,10 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const FFGLTexCoords      maxUV = GetMaxGLTexCoords( input );
 	const int                width  = static_cast< int >( input.Width );
 	const int                height = static_cast< int >( input.Height );
-	if( !EnsureBuffers( width, height ) )
+	// Izhod preberemo enkrat: setter teče na drugi niti, sled in izhodni
+	// prehod pa morata to sličico uporabiti isto obliko.
+	const int outputMode = output;
+	if( !EnsureBuffers( width, height, outputMode == 1 ) )
 		return FF_FAIL;
 
 	// ---- Time ----
@@ -426,6 +518,11 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const bool bypass = mix <= 0.0f;
 	if( bypass )
 		needReset = true;
+
+	// Po ponastavitvi (ali pri Mix 0) se stara sled ne bere: ClearTrails pobriše
+	// novo. Staro obliko po menjavi izhoda zato spustimo takoj.
+	if( needReset )
+		ReleaseRetiredTrails();
 
 	// ---- After a gap or a resize: this frame becomes "previous", no trail ----
 	if( needReset && !bypass )
@@ -454,24 +551,31 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		// (sicer prebere 12 bajtov na piksel za nič). Barva brisanja je vseeno
 		// katera, zato gostiteljeve ne spreminjamo.
 		glClear( GL_COLOR_BUFFER_BIT );
-		ScopedShaderBinding shaderBinding( accumShader.GetGLID() );
+		// Barvna sled za Difference, le najmočnejši kanal za Clip in Mask.
+		const FFGLShader&     shader = trailIsRgb ? accumShader : accumSingleShader;
+		const AccumLocations& loc    = trailIsRgb ? accumLoc : accumSingleLoc;
+		ScopedShaderBinding   shaderBinding( shader.GetGLID() );
 
+		// Prva sličica po menjavi izhoda bere sled še v stari obliki.
+		const GLuint lastTrail = retiredTrail[ current ] != 0 ? retiredTrail[ current ] : trail[ current ];
 		ScopedSamplerActivation activate0( 0 );
 		Scoped2DTextureBinding  bind0( input.Handle );
 		ScopedSamplerActivation activate1( 1 );
 		Scoped2DTextureBinding  bind1( previous[ current ] );
 		ScopedSamplerActivation activate2( 2 );
-		Scoped2DTextureBinding  bind2( trail[ current ] );
+		Scoped2DTextureBinding  bind2( lastTrail );
 
-		glUniform2f( accumLoc.maxUV, maxUV.s, maxUV.t );
-		glUniform2f( accumLoc.texelSize, 1.0f / static_cast< float >( bufferWidth ), 1.0f / static_cast< float >( bufferHeight ) );
-		glUniform1f( accumLoc.threshold, threshold );
-		glUniform1f( accumLoc.gain, gain );
-		glUniform1f( accumLoc.softness, softness );
-		glUniform1f( accumLoc.keep, static_cast< float >( keep ) );
+		glUniform2f( loc.maxUV, maxUV.s, maxUV.t );
+		glUniform2f( loc.texelSize, 1.0f / static_cast< float >( bufferWidth ), 1.0f / static_cast< float >( bufferHeight ) );
+		glUniform1f( loc.threshold, threshold );
+		glUniform1f( loc.gain, gain );
+		glUniform1f( loc.softness, softness );
+		glUniform1f( loc.keep, static_cast< float >( keep ) );
 		quad.Draw();
 		current = next;
 	}
+	// Stara oblika je prenesena (ali ni bila potrebna): spustimo jo.
+	ReleaseRetiredTrails();
 
 	// ---- 2. Output, into whatever the host has bound ----
 	if( bypass )
@@ -495,7 +599,7 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		Scoped2DTextureBinding  bind1( trail[ current ] );
 
 		glUniform2f( outputLoc.maxUV, maxUV.s, maxUV.t );
-		glUniform1i( outputLoc.outputMode, output );
+		glUniform1i( outputLoc.outputMode, outputMode );
 		glUniform1f( outputLoc.mix, mix / 100.0f );
 		quad.Draw();
 	}
@@ -508,7 +612,7 @@ FFResult DifferencePlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		               "Difference: first render -- tex %ux%u (hw %ux%u) | threshold %.3f gain %.2f softness %.1f decay %.2f %s (keep %.4f, bpm %.1f) output %d mix %.0f",
 		               input.Width, input.Height, input.HardwareWidth, input.HardwareHeight,
 		               threshold, gain, softness, decay, diffmath::UnitLabel( diffmath::UnitFromIndex( unitIndex ) ),
-		               keep, diffmath::SanitizeBpm( bpm ), output, mix );
+		               keep, diffmath::SanitizeBpm( bpm ), outputMode, mix );
 		FFGLLog::LogToHost( buf );
 	}
 
@@ -522,6 +626,7 @@ FFResult DifferencePlugin::DeInitGL()
 		glDeleteFramebuffers( 1, &fbo );
 	fbo = 0;
 	accumShader.FreeGLResources();
+	accumSingleShader.FreeGLResources();
 	copyShader.FreeGLResources();
 	outputShader.FreeGLResources();
 	quad.Release();

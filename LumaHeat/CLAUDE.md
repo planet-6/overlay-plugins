@@ -139,7 +139,7 @@ an analytic fit would be an approximation of a palette people recognise by eye.
 `tools/run_tests.sh` builds `tools/test_lumaheat.cpp` against the real
 `LumaHeatPlugin` and its real shaders in an offscreen CGL 4.1 context: a host
 FBO bound, a 160×90 picture in a padded 256×128 texture (padding magenta), time
-driven by hand through `SetClockForTests`. **303 checks**: palette list and
+driven by hand through `SetClockForTests`. **306 checks**: palette list and
 stops, measured end colours (FLIR iron `#000013`…`#FFFFFB`, row 216 = `#E74813`),
 luminance never falls along Ironbow/White Hot/Glowbow/Inferno/Magma/Arctic/Lava,
 Black Hot = inverted White Hot (CPU and on screen), a ramp through **every**
@@ -149,7 +149,9 @@ kept, Blur 0 sharp, Blur softens, no padding leak, no halo on a transparent
 logo, Noise 0 deterministic and zero-mean, motion heats a moved square, 10 % at
 0.25 s and 1 % at 0.5 s of a 0.5 s decay, 30 fps = 60 fps in time, Beats at 60
 BPM, half Motion = half heat, gap reset, Motion 0/re-enable, the half-res path,
-Mix 0 bit-exact, host state, no GL errors, setters clamp; the BPM log
+Mix 0 bit-exact, Mix 0 stops the motion (a move during Mix 0 leaves no heat,
+the first frame after it compares with itself, a move after it heats again),
+host state, no GL errors, setters clamp; the BPM log
 (captured through `FFGLLog::SetLogCallback`: with Unit = Beats and no
 `SetBeatInfo`, one "LumaHeat: WARNING Unit is Beats but the host has sent no
 BPM" after 120 frames; the first `SetBeatInfo` logged once as "LumaHeat: bpm N
@@ -214,8 +216,8 @@ buffers are allocated only on a size change; the per-pass profiling hook
   4K default 1.32 -> 1.11 (7 alternated rounds), Blur 0 + Motion 2.56 -> 2.12.
 - **Mix 0 returns the input sample at the top of the output shader**
   (`mix( source, x, 0 )` is `source`), skipping luma, palette and grain:
-  4K 1.21 -> 0.93 ms. The luma and motion passes still run at Mix 0, so
-  the motion heat is exactly what it was when Mix comes back.
+  4K 1.21 -> 0.93 ms. (The luma and motion passes still ran at Mix 0 then;
+  since round 2 they stop too, below.)
 - **The motion trails are allocated the first time Motion is used**
   (`EnsureTrail`, always followed by `ClearMotion`): at the default Motion 0
   an instance holds 24 instead of 32 MB at 4K (95 instead of 127 MB below
@@ -241,6 +243,33 @@ Look: unchanged. Every PNG snapshot is byte-identical before/after except
 `palettes.png` (Blur 0 / Motion 0 path), which differs by at most 1/255 on
 1.2 % of channels: the luminance now comes from the input at full precision
 instead of through a half-float buffer.
+
+**Round 2 (2026-12-13)** (A/B against HEAD, alternated 5 rounds at 1080p
+and 6 at 4K; GPU ms, medians):
+
+| | 1080p HEAD | 1080p now | 4K HEAD | 4K now |
+|---|---|---|---|---|
+| Mix 0 | 0.28 | 0.22 | 0.91 | 0.58 |
+| Mix 0 + Motion 100 | 0.34 | 0.21 | 1.08 | 0.58 |
+| Mix 0 + Blur 0 + Motion 100 | 0.37 | 0.21 | 1.66 | 0.58 |
+| defaults, Motion, Mix 50 | | same | | same |
+
+- **Mix 0 does no work** (like Difference, Datamosh and Film): no luma, blur
+  or motion pass, only the output pass, which returns the input. Isolated-
+  frame CPU 0.08 -> 0.01 ms. The stored luminance is marked stale and the
+  heat trail is cleared when Mix comes back, so the heat starts fresh: a move
+  made while Mix was 0 leaves no heat (HEAD kept tracking it). Output
+  bit-identical to HEAD in every setting except a Mix 0 -> 100 step with
+  Motion on, which differs (no carried-over heat) until the two heats meet
+  again (16 frames in the A/B scene, default 1 s decay); the grain seed keeps counting
+  through Mix 0, so without Motion even that step is identical.
+- **Tried and dropped: clearing the host's target before the output pass**
+  (viewport-limited, only when provably lossless). A `GL_TIME_ELAPSED` A/B
+  showed ~0.12-0.14 ms less on Mix 0 / bypass paths, but wall time with no
+  timer query (clear toggled every other frame in one process, glFinish,
+  1000+ frames per case) did not improve on any path at 1080p or 4K
+  (isolated frames within +-0.01 ms; back-to-back Mix 0 frames 0.01 ms
+  slower at 4K): the timer query, not the GPU, was what the clear changed.
 
 ## Overlap with Arena
 

@@ -1,9 +1,9 @@
 // What the host sees, in this order (film order: the light scatters in the
 // emulsion, then the grain is what records it):
 //
-//   1. Trails  -- base = max( input, max( trail - current, 0 ) ), both half-res
-//                 (film_highlights.frag): an afterimage only where a
-//                 highlight has left; a still picture is unchanged.
+//   1. Trails  -- base = max( input, afterimage ), afterimage = max( sled -
+//                 ta sličica, 0 ) v pol ločljivosti (film_highlights.frag):
+//                 le tam, kjer je svetel del odšel; mirna slika ostane enaka.
 //   2. Glow    -- the summed pyramid's rgb, screened over the base. The last
 //                 step of the upsample (level 0 + Spread * tent( level 1 ))
 //                 is done here rather than in its own half-res pass.
@@ -23,8 +23,7 @@
 // its glow); colour never exceeds alpha. Every stage is skipped outright at 0,
 // so with all of them off the output is bit-exact the input.
 uniform sampler2D InputTexture;// padded: read through MaxUV
-uniform sampler2D TrailTexture;  // half resolution, float
-uniform sampler2D CurrentTexture;// this frame's highlights, half resolution, float
+uniform sampler2D AfterimageTexture;// max( sled - svetli deli te sličice, 0 ), pol ločljivosti, float
 uniform sampler2D BloomFine;     // pyramid level 0, half resolution
 uniform sampler2D BloomCoarse;   // level 1 with every coarser level summed in
 uniform vec2 CoarseTexel;        // 1 / level 1 size
@@ -115,7 +114,7 @@ void main()
 		// Lighten, not add: an afterimage only shows where it is brighter than
 		// what is there now, so a faded trail disappears under a brighter
 		// background instead of piling on top of it.
-		vec4 afterimage = max( texture( TrailTexture, uv ) - texture( CurrentTexture, uv ), 0.0 );
+		vec4 afterimage = texture( AfterimageTexture, uv );
 		base            = max( base, afterimage );
 		base.a          = max( base.a, max( base.r, max( base.g, base.b ) ) );// an afterimage on transparency brings its own alpha
 	}
