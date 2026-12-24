@@ -27,6 +27,7 @@ were learned there the hard way.
 | `Datamosh/` | P6 Overlay Mosh | `P6DM` | 168 | 1.15 / 3.89, about 15 % less on mostly black content; ~50 MB VRAM at 1080p |
 | `PixelSort/` | P6 Overlay Sort | `P6PS` | 305 | 1.18 / 4.27 (exact sort), about 15 % less on mostly black content; 45° 1.86 / 7.32 |
 | `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 303 | 0.37 / 1.37 + ~0.2 ms CPU (async readback) |
+| `Glass/` | P6 Overlay Glass | `P6GL` | 5280 | 1.0 to 1.6 / 3.4 to 5.3 by glass and layout (2026-12-24, TouchDesigner open); 1280x512 0.36 to 0.57 |
 
 Display names were "P6 …", then "Planet 6 …", and became "P6 Overlay …" on
 2026-12-02 at the user's request. The prefix leaves 5 of FFGL's 16 characters,
@@ -54,7 +55,7 @@ setting, 4 rotating moving inputs, blocks of 12 frames, median of 20 blocks,
 median of 5 alternated rounds); the suites' own printed timings are timer
 queries and only a coarse guard.
 
-All eleven were built on 2026-12-02 (the last four after the review, with its lessons applied from the start) and verified offscreen only; **none has been
+All but Glass (2026-12-24, tried in Arena) were built on 2026-12-02 (the last four after the review, with its lessons applied from the start) and verified offscreen only; **none has been
 loaded in Arena yet**. Each folder's `CLAUDE.md` has a "what to test in Arena"
 list and the overlap with Arena's built-ins (Arena has its own Heat,
 Kuwahara, Bloom and Displace effects and a SlitScanner; the reasons these
@@ -100,7 +101,8 @@ below in working form.
 - **Counts are sliders** (`FF_TYPE_STANDARD`, rounded where used), never
   `FF_TYPE_INTEGER` (Arena draws an un-draggable stepper).
 - **Panel order = index; lists are append-only** from first release. No
-  `SetParamGroup` (Arena renders groups collapsed).
+  `SetParamGroup` (Arena renders groups collapsed); one exception, the
+  user's call: the chase controls at the bottom of Glass.
 - **Ranges are what a show uses**, defaults look good the moment the effect is
   added. A slider is dragged, so a wider range is a coarser mouse.
 - **Time parameters** offer `Unit` = Frames / Seconds / Beats (that order,

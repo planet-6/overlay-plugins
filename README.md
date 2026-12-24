@@ -1,6 +1,6 @@
 # Planet 6 Overlay effects
 
-Eleven FFGL 2.x video effects for **Resolume Arena on macOS** that you put on
+Twelve FFGL 2.x video effects for **Resolume Arena on macOS** that you put on
 any clip, layer, group or the composition, like a built-in effect. No camera,
 no depth sensor, no companion app and no Advanced Output: each one works on the
 picture under it.
@@ -18,6 +18,7 @@ picture under it.
 | **P6 Overlay Mosh** | `P6DM` | Datamosh: the picture melts into its own motion and snaps clean on an I-frame (button or every N beats). |
 | **P6 Overlay Sort** | `P6PS` | Pixel sorting: within a brightness band, pixels are sorted into streaks along any angle. |
 | **P6 Overlay Blobs** | `P6BT` | Blob tracking: boxes, lines and labels follow the bright, moving or coloured parts of the clip. |
+| **P6 Overlay Glass** | `P6GL` | Everything below plays behind real-looking glass: windows, ribs, prisms, frost or your own SVG shapes, with a chase and strobe on the beat. |
 
 Resolume stores an effect in a composition by its 4-character ID, never its
 name, so the IDs above never change.
@@ -26,7 +27,7 @@ name, so the IDs above never change.
 
 Ready-made bundles (universal: Apple Silicon and Intel, macOS 11 or later) are
 on the **[latest release](https://github.com/planet-6/overlay-plugins/releases/latest)**:
-`P6-Overlay-<version>-macOS.zip` has all eleven, the other zips one effect each.
+`P6-Overlay-<version>-macOS.zip` has all twelve, the other zips one effect each.
 
 1. Quit Resolume. Unzip the download and double-click **`Install.command`**.
    It copies the bundles into `~/Documents/Resolume Arena/Extra Effects/` and
@@ -44,7 +45,7 @@ on the **[latest release](https://github.com/planet-6/overlay-plugins/releases/l
    you did not copy is harmless):
 
    ```sh
-   xattr -dr com.apple.quarantine ~/Documents/Resolume\ Arena/Extra\ Effects/{BlobTrack,Datamosh,Difference,Displace,Film,LumaHeat,LumaLines,LumaPoints,Painting,PixelSort,SlitScan}.bundle
+   xattr -dr com.apple.quarantine ~/Documents/Resolume\ Arena/Extra\ Effects/{BlobTrack,Datamosh,Difference,Displace,Film,Glass,LumaHeat,LumaLines,LumaPoints,Painting,PixelSort,SlitScan}.bundle
    ```
 
 3. Start Arena. The effects are under **Effects** as "P6 Overlay ...".
@@ -73,11 +74,11 @@ cmake -S Difference -B Difference/build
 cmake --build Difference/build --target install_dev
 ```
 
-All eleven:
+All twelve:
 
 ```sh
 for p in Difference Film Displace SlitScan LumaHeat Painting LumaLines \
-         LumaPoints Datamosh PixelSort BlobTrack; do
+         LumaPoints Datamosh PixelSort BlobTrack Glass; do
     cmake -S "$p" -B "$p/build"
     cmake --build "$p/build" --target install_dev
 done
@@ -105,7 +106,7 @@ Difference/tools/run_tests.sh
 ### Making a release
 
 ```sh
-scripts/make_release.sh v1.0.0      # --skip-tests skips the suites
+scripts/make_release.sh v1.1.0      # --skip-tests skips the suites
 ```
 
 refuses a working tree with uncommitted changes (unless `--allow-dirty`) and
@@ -132,8 +133,8 @@ Period, Refresh, Heal, Settle, Adapt, Smoothing, Linger) come with a
 slider's label shows the unit, e.g. *Decay (beats)*. Times are the same at any
 frame rate.
 
-**Mix** (0–100 %) is the last control of every effect: 0 gives the untouched
-input back exactly.
+**Mix** (0–100 %) is the last control of every effect except Glass: 0 gives the
+untouched input back exactly.
 
 ### P6 Overlay Diff
 
@@ -336,12 +337,55 @@ dragged around by the new shot's motion until the next I-frame.
 The marks follow the picture one frame late: the mask is read back from the
 GPU asynchronously so Arena never waits for it.
 
+### P6 Overlay Glass
+
+Drop it into an **empty clip slot on a layer above the videos**: it then gets
+everything below it and draws it as if it played behind glass. Keep the blend
+mode on Alpha at 100 % opacity. It also works on a group, a layer or the
+composition.
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Glass | Clear, Prism, Wide Ribs, Fine Ribs, Cross Ribs, Water, Glass Block, Soft Frost, Heavy Frost, Smoked | Wide Ribs | |
+| Layout | Full Wall, Five Windows, Eight Slabs, Overlap, Lamellas, Slanted, Lens, Portal, Shards, Long Strips, Open Centre, Five Arches, Shape File | Five Windows | |
+| Shape File | .svg / .png | | Layout = Shape File: your own windows. SVG: every shape is one pane. PNG: white panes on black. Saving the file again updates the wall. Convert text to outlines and expand symbols first. |
+| Window Width / Height | 40 – 160 % | 100 | Shown only for layouts where they do something. |
+| Between Panes | Black / Dim Video / Video / Transparent | Black | |
+| Refraction | 0 – 200 % | 100 | How far the glass bends the picture. |
+| Pattern Size | 50 – 200 % | 100 | Width of ribs, waves and blocks. |
+| Frost | 0 – 100 % | 0 | Adds frost to any glass. |
+| Rainbow | 0 – 200 % | 100 | Prism only: colour fringes. |
+| Edges / Reflections | 0 – 200 % | 100 | |
+| Light Drift | 0 – 100 % | 25 | How fast the reflections wander. |
+| Darken | 0 – 100 % | 0 | |
+
+**Chase / Strobe** is a group at the bottom of the panel; click its name to open
+it. It lights the panes on Arena's beat (four beats per bar), over exactly as many panes as
+the layout or your file has. The other controls appear once a pattern is chosen.
+
+| Control | Range | Default | |
+|---|---|---|---|
+| Chase | Off; Run, Ping-Pong, Rings, Centre Out, Odd / Even, Random, Strobe, Impact; Wave, Wave Out, Twinkle, Breathe; Sweep, Flow, Ripple | Off | Steps from pane to pane; waves over whole panes; light that also travels inside a pane. |
+| Chase Step | 4, 2, 1, 1/2, 1/4, 1/8 Beat | 1 Beat | Waves, Sweep and Impact take four steps per cycle. |
+| Chase Fade In | 0 – 100 % | 0 | The peak is always on the beat; the fade starts before it. |
+| Chase Decay | 0 – 400 % | 100 | In steps: 0 = hard off, above 100 leaves a tail over several panes. For the sharpest strobe use 0. |
+| Wave Size | 25 – 300 % | 100 | |
+| Chase Reverse | on / off | off | |
+| Chase Amount | 0 – 100 % | 100 | |
+| Off Level | 0 – 100 % | 100 | How far an unlit pane goes dark: 100 = black, 0 = the video stays and only Flash Light shows. |
+| Flash Light | 0 – 200 % | 30 | Extra light in the colour of the video. |
+
+> **Warning: flashing light.** Strobe and other fast patterns can flash the whole
+> wall far more than three times per second (16 per second at 1/8 Beat and 120
+> BPM). That can trigger seizures in people with photosensitive epilepsy. The
+> effect does not limit it: warn the audience and keep it short.
+
 ## Repository layout
 
 ```
-Difference/ Film/ Displace/ SlitScan/        eleven standalone
+Difference/ Film/ Displace/ SlitScan/        twelve standalone
 LumaHeat/ Painting/ LumaLines/ LumaPoints/   projects, each
-Datamosh/ PixelSort/ BlobTrack/
+Datamosh/ PixelSort/ BlobTrack/ Glass/
   src/  shaders/  tools/  CMakeLists.txt  CLAUDE.md
 vendor/ffgl/                                 FFGL SDK (submodule)
 cmake/Info.plist.in   scripts/                shared tooling
@@ -356,5 +400,7 @@ way and how it was verified.
 GPL-3.0 — see `LICENSE`. P6 Overlay Heat's Ironbow, Rainbow, Rainbow HC and
 Glowbow palettes come from the R package
 [Thermimage](https://github.com/gtatters/Thermimage) (GPL-3.0), which extracted
-them from FLIR camera files; Inferno and Magma are matplotlib's (CC0). The
+them from FLIR camera files; Inferno and Magma are matplotlib's (CC0). P6
+Overlay Glass reads SVG files with [NanoSVG](https://github.com/memononen/nanosvg)
+(zlib licence, one marked change, `Glass/vendor/nanosvg`). The
 FFGL SDK in `vendor/ffgl` is Resolume's, under its own BSD-style licence.
