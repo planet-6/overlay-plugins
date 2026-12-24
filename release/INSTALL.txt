@@ -49,13 +49,13 @@ B. Manual way
    Arena. In Terminal, run this one line ("No such file" for an effect you
    did not copy is harmless; for Avenue write Resolume\ Avenue):
 
-       xattr -dr com.apple.quarantine ~/Documents/Resolume\ Arena/Extra\ Effects/{BlobTrack,Datamosh,Difference,Displace,Film,LumaHeat,LumaLines,LumaPoints,Painting,PixelSort,SlitScan}.bundle
+       xattr -dr com.apple.quarantine ~/Documents/Resolume\ Arena/Extra\ Effects/{BlobTrack,Datamosh,Difference,Displace,Film,Glass,LumaHeat,LumaLines,LumaPoints,Painting,PixelSort,SlitScan}.bundle
 
 
 Then
 ----
 Start Arena. The effects are under Effects, named "P6 Overlay ...":
-Diff, Film, Fluid, Slit, Heat, Paint, Lines, Point, Mosh, Sort, Blobs.
+Diff, Film, Fluid, Slit, Heat, Paint, Lines, Point, Mosh, Sort, Blobs, Glass.
 Drag one onto a clip, layer, group or the composition.
 
 Updating: quit Resolume and run the new Install.command (or copy the new
@@ -65,8 +65,8 @@ the effects by a fixed ID.
 Uninstalling: quit Resolume and move these bundles from
 ~/Documents/Resolume Arena/Extra Effects (and/or the Avenue folder) to the
 Trash:
-BlobTrack, Datamosh, Difference, Displace, Film, LumaHeat, LumaLines,
-LumaPoints, Painting, PixelSort, SlitScan (.bundle).
+BlobTrack, Datamosh, Difference, Displace, Film, Glass, LumaHeat,
+LumaLines, LumaPoints, Painting, PixelSort, SlitScan (.bundle).
 
 Problems: Arena's log file, ~/Library/Logs/Resolume Arena/Resolume Arena log.txt,
 has a line from each effect when it loads, and a WARNING or FAILED line from

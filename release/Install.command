@@ -40,7 +40,7 @@ TRASH="$HOME/.Trash"
 APPS=("Resolume Arena" "Resolume Avenue")
 
 # Samo znana imena P6 Overlay bundlov: skripta ne namesti ničesar drugega.
-NAMES=(BlobTrack Datamosh Difference Displace Film LumaHeat LumaLines LumaPoints Painting PixelSort SlitScan)
+NAMES=(BlobTrack Datamosh Difference Displace Film Glass LumaHeat LumaLines LumaPoints Painting PixelSort SlitScan)
 
 echo "P6 Overlay effects for Resolume - installer"
 echo

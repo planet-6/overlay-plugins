@@ -53,7 +53,7 @@ cd "$ROOT"
 # Mapa efekta : ime v Arena (za ime zipa in razdelek v README.md).
 PLUGINS="Difference:Diff Film:Film Displace:Fluid SlitScan:Slit LumaHeat:Heat
 Painting:Paint LumaLines:Lines LumaPoints:Point Datamosh:Mosh PixelSort:Sort
-BlobTrack:Blobs"
+BlobTrack:Blobs Glass:Glass"
 
 JOBS=4
 NOTES="$ROOT/release/notes/$TAG.md"
@@ -299,7 +299,8 @@ for tool in ditto unzip; do
 			fail "$(basename "$bundle") from $ALL.zip ($tool) does not verify"
 		count=$((count + 1))
 	done
-	[ "$count" = 11 ] || fail "the all-in-one zip holds $count bundles, expected 11"
+	expected=$(printf '%s\n' $PLUGINS | wc -l | tr -d ' ')
+	[ "$count" = "$expected" ] || fail "the all-in-one zip holds $count bundles, expected $expected"
 	[ -x "$CHECK/$ALL/Install.command" ] || fail "Install.command is not executable after $tool"
 done
 
