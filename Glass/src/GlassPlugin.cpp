@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <dlfcn.h>
 #include <fstream>
+#include <new>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -66,6 +67,77 @@ std::string LoadShaderFile( const char* filename )
 	return contents.str();
 }
 
+// Med našim izrisom velja privzeto stanje OpenGL, na koncu pa spet gostiteljevo. Brez tega bi se
+// tuj ostanek (maska barv, izločanje ploskev, sampler) zapekel v shranjeno obliko stekla, ostanek
+// nastavitev za prenos slik pa bi bral mimo našega pomnilnika.
+class HostState
+{
+public:
+	static constexpr int kUnits = 7;
+	HostState()
+	{
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &activeTexture );
+		glGetBooleanv( GL_COLOR_WRITEMASK, colorMask );
+		glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+		for( int i = 0; i < kCaps; ++i )
+		{
+			caps[ i ] = glIsEnabled( kCapNames[ i ] );
+			glDisable( kCapNames[ i ] );
+		}
+		glGetIntegerv( GL_POLYGON_MODE, polygonMode );
+		glPolygonMode( GL_FRONT_AND_BACK, GL_FILL );
+		for( int i = 0; i < kUnits; ++i )
+		{
+			glActiveTexture( GL_TEXTURE0 + i );
+			glGetIntegerv( GL_SAMPLER_BINDING, &samplers[ i ] );
+			if( samplers[ i ] != 0 )
+				glBindSampler( i, 0 );
+		}
+		glActiveTexture( GL_TEXTURE0 );
+		glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		for( int i = 0; i < kStores; ++i )
+		{
+			glGetIntegerv( kStoreNames[ i ], &stores[ i ] );
+			glPixelStorei( kStoreNames[ i ], kStoreNames[ i ] == GL_UNPACK_ALIGNMENT ? 4 : 0 );
+		}
+	}
+	~HostState()
+	{
+		// FFGL zahteva prazne teksturne enote. Scoped2DTextureBinding iz SDK jih več hkrati ne izprazni,
+		// ker se aktivna enota vrne na 0, preden odveže teksturo.
+		for( int i = kUnits - 1; i >= 0; --i )
+		{
+			glActiveTexture( GL_TEXTURE0 + i );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+			if( samplers[ i ] != 0 )
+				glBindSampler( i, samplers[ i ] );
+		}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+		for( int i = 0; i < kStores; ++i )
+			glPixelStorei( kStoreNames[ i ], stores[ i ] );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, static_cast< GLuint >( unpackBuffer ) );
+		glPolygonMode( GL_FRONT_AND_BACK, polygonMode[ 0 ] );
+		for( int i = 0; i < kCaps; ++i )
+			if( caps[ i ] )
+				glEnable( kCapNames[ i ] );
+		glColorMask( colorMask[ 0 ], colorMask[ 1 ], colorMask[ 2 ], colorMask[ 3 ] );
+	}
+
+private:
+	static constexpr int    kCaps = 3, kStores = 5;
+	static constexpr GLenum kCapNames[ kCaps ]     = { GL_CULL_FACE, GL_DEPTH_TEST, GL_STENCIL_TEST };
+	static constexpr GLenum kStoreNames[ kStores ] = { GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SWAP_BYTES };
+	GLboolean               colorMask[ 4 ]    = {};
+	GLboolean               caps[ kCaps ]     = {};
+	GLint                   polygonMode[ 2 ]  = { GL_FILL, GL_FILL };
+	GLint                   samplers[ kUnits ] = {};
+	GLint                   stores[ kStores ] = {};
+	GLint                   unpackBuffer      = 0, activeTexture = GL_TEXTURE0;
+};
+constexpr GLenum HostState::kCapNames[];
+constexpr GLenum HostState::kStoreNames[];
+
 // Riše v eno stopnjo naše piramide in gostitelju vrne FBO, viewport in blend.
 class OffscreenPass
 {
@@ -118,7 +190,7 @@ constexpr int kMovingSamples = 4;
 constexpr int kStrips        = 16;
 
 template< int N >
-void LookUp( const FFGLShader& shader, const char* const ( &names )[ N ], GLint* out )
+void LookUp( const FFGLShader& shader, const char* const ( &names )[ N ], GLint ( &out )[ N ] )
 {
 	for( int i = 0; i < N; ++i )
 		out[ i ] = glGetUniformLocation( shader.GetGLID(), names[ i ] );
@@ -206,48 +278,85 @@ void GlassPlugin::UpdateVisibility( bool raiseEvent )
 
 GlassPlugin::~GlassPlugin()
 {
-	{
-		std::lock_guard< std::mutex > lock( shapeMutex );
-		shapeQuit = true;
-	}
-	shapeWake.notify_all();
-	if( shapeThread.joinable() )
+	if( !shapeThread.joinable() )
+		return;
+	loader->quit = true;
+	std::unique_lock< std::mutex > lock( loader->mutex );
+	loader->wake.notify_all();
+	// Nit, ki čaka na disk brez odgovora, ne sme zadržati Arene: konča sama, stanje ima svoje. Čakanje je
+	// kratko, ker se pri brisanju cele plasti sešteje.
+	const bool finished = loader->wake.wait_for( lock, std::chrono::milliseconds( 50 ), [ this ] { return loader->finished; } );
+	lock.unlock();
+	if( finished )
 		shapeThread.join();
+	else
+	{
+		// Koda niti mora ostati naložena, tudi če bi Arena plugin medtem odstranila
+		Dl_info info{};
+		if( dladdr( reinterpret_cast< const void* >( &ShaderDir ), &info ) != 0 && info.dli_fname != nullptr )
+			dlopen( info.dli_fname, RTLD_NOW | RTLD_NOLOAD );
+		shapeThread.detach();
+	}
 }
 
-void GlassPlugin::ShapeWorker()
+void GlassPlugin::ShapeWorker( std::shared_ptr< ShapeLoader > shared )
 {
-	std::uint64_t loaded = 0;
-	std::unique_lock< std::mutex > lock( shapeMutex );
-	while( !shapeQuit )
+	ShapeLoader&                   s      = *shared;
+	std::uint64_t                  loaded = 0;
+	std::unique_lock< std::mutex > lock( s.mutex );
+	while( !s.quit )
 	{
-		shapeWake.wait_for( lock, std::chrono::seconds( 1 ), [ this ] { return shapeQuit || shapeRequested; } );
-		if( shapeQuit )
+		s.wake.wait_for( lock, std::chrono::seconds( 1 ), [ &s ] { return s.quit || s.requested; } );
+		if( s.quit )
 			break;
-		const bool        requested = shapeRequested;
-		const std::string path      = shapePath;
-		shapeRequested              = false;
+		const bool        requested = s.requested;
+		const std::string path      = s.path;
+		s.requested                 = false;
 		lock.unlock();
 
 		std::unique_ptr< ShapeField > field;
-		const std::uint64_t           signature = ShapeFileSignature( path );
-		if( path.empty() )
+		std::uint64_t                 signature = 0;
+		bool                          noMemory  = false;
+		// Izjema iz niti bi končala celo Areno
+		try
 		{
-			if( requested )
-				field.reset( new ShapeField() );
+			signature = ShapeFileSignature( path );
+			if( path.empty() )
+			{
+				if( requested )
+					field.reset( new ShapeField() );
+			}
+			// Izginula datoteka (izklopljen disk, shranjevanje) ne pobriše oblike, ki je že na steni
+			else if( requested || ( signature != 0 && signature != loaded ) )
+				field.reset( new ShapeField( LoadShapeFile( path, &s.quit ) ) );
 		}
-		// Izginula datoteka (izklopljen disk, shranjevanje) ne pobriše oblike, ki je že na steni
-		else if( requested || ( signature != 0 && signature != loaded ) )
-			field.reset( new ShapeField( LoadShapeFile( path ) ) );
+		catch( ... )
+		{
+			noMemory = true;
+			field.reset( new( std::nothrow ) ShapeField() );
+			if( field != nullptr )
+				field->error = "no memory";// kratko, da se niz ne razširi
+		}
 
 		lock.lock();
+		if( noMemory && s.retries < 5 )
+		{
+			// Prehodna težava: čez nekaj sekund znova, datoteka se zato ne rabi spremeniti
+			++s.retries;
+			s.wake.wait_for( lock, std::chrono::seconds( 3 * s.retries ), [ &s ] { return s.quit || s.requested; } );
+			s.requested = true;
+		}
+		else if( !noMemory )
+			s.retries = 0;
 		if( field != nullptr )
 		{
 			loaded = signature;
-			if( path == shapePath )
-				shapeReady = std::move( field );
+			if( path == s.path )
+				s.ready = std::move( field );
 		}
 	}
+	s.finished = true;
+	s.wake.notify_all();
 }
 
 // Prevzame obliko, ki jo je pripravila ozadna nit. Nikoli ne čaka.
@@ -256,11 +365,11 @@ void GlassPlugin::TakeShape()
 	std::unique_ptr< ShapeField > field;
 	std::string                   path;
 	{
-		std::unique_lock< std::mutex > lock( shapeMutex, std::try_to_lock );
-		if( !lock.owns_lock() || shapeReady == nullptr )
+		std::unique_lock< std::mutex > lock( loader->mutex, std::try_to_lock );
+		if( !lock.owns_lock() || loader->ready == nullptr )
 			return;
-		field = std::move( shapeReady );
-		path  = shapePath;
+		field = std::move( loader->ready );
+		path  = loader->path;
 	}
 	if( !field->error.empty() )
 	{
@@ -275,6 +384,7 @@ void GlassPlugin::TakeShape()
 	if( shapePanes == 0 )
 	{
 		std::fill( shapeSize, shapeSize + 4, 0.0f );
+		shapeShown.reset();
 		SetParamDisplayName( PT_SHAPE_FILE, "Shape File", true );
 		return;
 	}
@@ -283,9 +393,6 @@ void GlassPlugin::TakeShape()
 		glGenTextures( 1, &shapeTexture );
 		glGenTextures( 1, &shapeBoxes );
 	}
-	GLint unpackBuffer = 0;
-	glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer );
-	glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
 	auto upload = []( GLuint texture, GLint format, int width, int height, GLenum layout, const float* data ) {
 		Scoped2DTextureBinding bound( texture );
 		glTexImage2D( GL_TEXTURE_2D, 0, format, width, height, 0, layout, GL_FLOAT, data );
@@ -295,7 +402,6 @@ void GlassPlugin::TakeShape()
 	};
 	upload( shapeTexture, GL_RG16F, field->width, field->height, GL_RG, field->field.data() );
 	upload( shapeBoxes, GL_RGBA32F, 2, field->panes + 1, GL_RGBA, field->boxes.data() );
-	glBindBuffer( GL_PIXEL_UNPACK_BUFFER, static_cast< GLuint >( unpackBuffer ) );
 	shapeSize[ 0 ] = static_cast< float >( field->width );
 	shapeSize[ 1 ] = static_cast< float >( field->height );
 	shapeSize[ 2 ] = field->artWidth;
@@ -303,9 +409,10 @@ void GlassPlugin::TakeShape()
 	shapeBottom    = field->bottom;
 
 	char buf[ 64 ];
-	std::snprintf( buf, sizeof( buf ), "Shape File (%d)", shapePanes );
+	std::snprintf( buf, sizeof( buf ), field->limited ? "Shape File (max %d)" : "Shape File (%d)", shapePanes );
 	SetParamDisplayName( PT_SHAPE_FILE, buf, true );
-	FFGLLog::LogToHost( ( "Glass: shape file loaded, panes: " + std::to_string( shapePanes ) + " -- " + path ).c_str() );
+	FFGLLog::LogToHost( ( "Glass: shape file loaded, panes: " + std::to_string( shapePanes ) + ( field->limited ? " (the file has more, the rest is left out)" : "" ) + " -- " + path ).c_str() );
+	shapeShown = std::move( field );
 }
 
 double GlassPlugin::NowSeconds() const
@@ -317,6 +424,8 @@ double GlassPlugin::NowSeconds() const
 
 FFResult GlassPlugin::InitGL( const FFGLViewportStruct* vp )
 {
+	if( fbo != 0 )
+		DeInitGL();// ponoven klic brez DeInitGL ne sme pustiti starih objektov
 	const std::string types    = LoadShaderFile( "glass_types.glsl" );
 	const std::string vert     = kGLSLVersion + LoadShaderFile( "glass.vert" );
 	const std::string mainVert = kGLSLVersion + LoadShaderFile( "glass_main.vert" );
@@ -344,16 +453,119 @@ FFResult GlassPlugin::InitGL( const FFGLViewportStruct* vp )
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0 );
 		uploadedLevels.clear();
 	}
+	WarmUp();
 	FFGLLog::LogToHost( "Glass: InitGL OK" );
 	return CFFGLPlugin::InitGL( vp );
+}
+
+// macOS shaderje zares prevede šele ob prvem izrisu, kar ustavi sliko za 0,3 do 0,5 s. Zato vse tri
+// prehode enkrat izrišemo že tu, v majhno sliko, za obe obliki tarče, ki pri gostitelju prideta v poštev.
+void GlassPlugin::WarmUp()
+{
+	const HostState hostState;
+	GLint           draw = 0, read = 0, viewport[ 4 ];
+	glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &draw );
+	glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &read );
+	glGetIntegerv( GL_VIEWPORT, viewport );
+	const GLboolean blendWasOn = glIsEnabled( GL_BLEND );
+	constexpr int   kSize      = 32;
+	GLuint        textures[ 2 ] = {}, target = 0;
+	glGenTextures( 2, textures );
+	glGenFramebuffers( 1, &target );
+	for( GLenum format : { GL_RGBA8, GL_RGBA16F } )
+	{
+		for( GLuint texture : textures )
+		{
+			glBindTexture( GL_TEXTURE_2D, texture );
+			glTexImage2D( GL_TEXTURE_2D, 0, format, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+		}
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		glBindFramebuffer( GL_FRAMEBUFFER, target );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[ 1 ], 0 );
+		glViewport( 0, 0, kSize, kSize );
+		FFGLTextureStruct   input = { kSize, kSize, kSize, kSize, textures[ 0 ] };
+		FFGLTextureStruct*  list  = &input;
+		ProcessOpenGLStruct gl    = { 1, &list, target };
+		loggedFirstRender         = true;
+		// Mešanje je del prevedenega shaderja, zato z njim in brez njega
+		for( bool blend : { false, true } )
+		{
+			blend ? glEnable( GL_BLEND ) : glDisable( GL_BLEND );
+			ProcessOpenGL( &gl );
+		}
+	}
+	blendWasOn ? glEnable( GL_BLEND ) : glDisable( GL_BLEND );
+	glFinish();
+	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( draw ) );
+	glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( read ) );
+	glViewport( viewport[ 0 ], viewport[ 1 ], viewport[ 2 ], viewport[ 3 ] );
+	glDeleteFramebuffers( 1, &target );
+	glDeleteTextures( 2, textures );
+	// Kot da se ni nič zgodilo
+	ReleaseBuffers();
+	loggedFirstRender = false;
+	lastSeconds       = -1.0;
+	lightPhase        = 0.0;
+	geometryRuns      = 0;
+	clock             = BeatClock();
+	frameSeconds      = 1.0 / 60.0;
+	chaseFrames       = phaseMoves = 0;
+	chaseSeconds      = loggedBeats = 0.0;
+	loggedClock       = false;
+	orderLayout       = -1;
+	lastLength        = 0.0;
 }
 
 bool GlassPlugin::EnsureBuffers( int width, int height )
 {
 	if( width == bufferWidth && height == bufferHeight && blurTexture != 0 )
 		return true;
+	// Neuspeh poskusimo znova čez 1, 2, 4 in potem vsakih 8 sekund, ne vsako sličico
+	if( width == failedWidth && height == failedHeight && lastSeconds - failedAt < failedWait )
+		return false;
 	ReleaseBuffers();
-	if( width <= 0 || height <= 0 )
+	for( int i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i )
+		;// napake gostitelja niso naše
+	if( Allocate( width, height ) )
+	{
+		failedWidth = failedHeight = 0;
+		return true;
+	}
+	while( glGetError() == GL_OUT_OF_MEMORY )
+		;
+	const bool again = width == failedWidth && height == failedHeight;
+	failedWait       = again ? std::min( failedWait * 2.0, 8.0 ) : 1.0;
+	if( !again )
+		FFGLLog::LogToHost( ( "Glass: GPU buffers NOT created (no memory, or too large) for " + std::to_string( width ) + "x" + std::to_string( height ) + ", showing the video without glass" ).c_str() );
+	ReleaseBuffers();
+	failedWidth  = width;
+	failedHeight = height;
+	failedAt     = lastSeconds;
+	return false;
+}
+
+// Brez stekla, a s sliko: črna stena bi bila na šovu hujša
+void GlassPlugin::PassThrough( const FFGLTextureStruct& input )
+{
+	GLint read = 0, viewport[ 4 ];
+	glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &read );
+	glGetIntegerv( GL_VIEWPORT, viewport );
+	glBindFramebuffer( GL_READ_FRAMEBUFFER, fbo );
+	glFramebufferTexture2D( GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, input.Handle, 0 );
+	if( glCheckFramebufferStatus( GL_READ_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE )
+		glBlitFramebuffer( 0, 0, static_cast< GLint >( input.Width ), static_cast< GLint >( input.Height ), viewport[ 0 ], viewport[ 1 ], viewport[ 0 ] + viewport[ 2 ],
+		                   viewport[ 1 ] + viewport[ 3 ], GL_COLOR_BUFFER_BIT, GL_LINEAR );
+	glFramebufferTexture2D( GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+	glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( read ) );
+	glGetError();// neuspel prenos ne sme pustiti napake gostitelju
+}
+
+bool GlassPlugin::Allocate( int width, int height )
+{
+	GLint largest = 0;
+	glGetIntegerv( GL_MAX_TEXTURE_SIZE, &largest );
+	if( width > largest || height > largest )
 		return false;
 
 	const int w = std::max( 1, width / 2 ), h = std::max( 1, height / 2 );
@@ -377,17 +589,33 @@ bool GlassPlugin::EnsureBuffers( int width, int height )
 	for( int i = 0; i < kGeometryTextures; ++i )
 	{
 		Scoped2DTextureBinding bound( geometry[ i ] );
-		if( i != 1 )// odsev dobi obliko v UpdateGeometry, odvisna je od postavitve
-			glTexImage2D( GL_TEXTURE_2D, 0, i == 3 ? GL_R16 : GL_RGBA16, width, height, 0, i == 3 ? GL_RED : GL_RGBA, GL_FLOAT, nullptr );
+		// Odsev ima vedno štiri kanale, čeprav jih rabita le Overlap in Lens: menjava formata bi ob prvi
+		// izbiri teh dveh postavitev ustavila sliko za 0,2 s (macOS prevaja shader na novo)
+		glTexImage2D( GL_TEXTURE_2D, 0, i == 3 ? GL_R16 : ( i == 1 ? GL_RGBA16F : GL_RGBA16 ), width, height, 0, i == 3 ? GL_RED : GL_RGBA, GL_FLOAT, nullptr );
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0 );
 	}
-	geometryValid   = false;
-	mirrorAllocated = false;
-	bufferWidth     = width;
-	bufferHeight    = height;
-	return true;
+	if( glGetError() != GL_NO_ERROR )
+		return false;
+	bool complete = false;
+	{
+		OffscreenPass pass( geometryFbo );
+		GLenum        targets[ kGeometryTextures ];
+		for( int i = 0; i < kGeometryTextures; ++i )
+		{
+			targets[ i ] = GL_COLOR_ATTACHMENT0 + i;
+			glFramebufferTexture2D( GL_FRAMEBUFFER, targets[ i ], GL_TEXTURE_2D, geometry[ i ], 0 );
+		}
+		glDrawBuffers( kGeometryTextures, targets );
+		complete = glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+		for( int i = 1; i < kGeometryTextures; ++i )
+			glFramebufferTexture2D( GL_FRAMEBUFFER, targets[ i ], GL_TEXTURE_2D, 0, 0 );
+	}
+	geometryValid = false;
+	bufferWidth   = width;
+	bufferHeight  = height;
+	return complete;
 }
 
 // Izriše obliko stekla, če se je od zadnjič kaj spremenilo: takoj celo z malo podvzorci, potem po
@@ -405,16 +633,6 @@ void GlassPlugin::UpdateGeometry( const float* v )
 	std::copy( key, key + kGeometryKeys, geometryKey );
 	geometryValid = true;
 	++geometryRuns;
-
-	// Odsev druge šipe rabita samo dvoslojni postavitvi (Overlap, Lens): sicer pol manjša tekstura
-	const bool twoLayers = v[ PT_LAYOUT ] == 3.0f || v[ PT_LAYOUT ] == 6.0f;
-	if( twoLayers != mirrorTwoLayers || !mirrorAllocated )
-	{
-		Scoped2DTextureBinding bound( geometry[ 1 ] );
-		glTexImage2D( GL_TEXTURE_2D, 0, twoLayers ? GL_RGBA16F : GL_RG16F, bufferWidth, bufferHeight, 0, GL_RGBA, GL_FLOAT, nullptr );
-		mirrorTwoLayers = twoLayers;
-		mirrorAllocated = true;
-	}
 
 	OffscreenPass pass( geometryFbo );
 	GLenum        targets[ kGeometryTextures ];
@@ -492,7 +710,9 @@ GlassPlugin::ChaseFrame GlassPlugin::UpdateChase( const float* v, double seconds
 	s.decay              = v[ PT_DECAY ] / 100.0;
 	s.waves              = 100.0 / v[ PT_WAVE_SIZE ];
 	s.reverse            = v[ PT_REVERSE ] > 0.5f;
-	s.minHold            = 2.0 / 60.0 * clock.Bpm() / 60.0 / length;
+	if( seconds > 0.002 && seconds < 0.1 )// izmerjen čas sličice: pri 25 ali 30 sličicah mora blisk trajati dlje
+		frameSeconds += ( seconds - frameSeconds ) * 0.1;
+	s.frame              = frameSeconds * clock.Bpm() / 60.0 / length;
 
 	// Ko izbereš vzorec ali dolžino koraka, začne pri prvem oknu, na najbližjem koraku v taktu.
 	// Vzorci po štirih korakih (valovi, Strobe, Impact) ostanejo poravnani s taktom.
@@ -525,15 +745,8 @@ GlassPlugin::ChaseFrame GlassPlugin::UpdateChase( const float* v, double seconds
 		levels.resize( std::min< size_t >( levels.size(), kChaseTableSize ) );
 		if( levels != uploadedLevels )
 		{
-			GLint unpackBuffer = 0, alignment = 4;
-			glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer );
-			glGetIntegerv( GL_UNPACK_ALIGNMENT, &alignment );
-			glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
-			glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
 			Scoped2DTextureBinding bound( levelTexture );
 			glTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, static_cast< GLsizei >( levels.size() ), 1, GL_RED, GL_FLOAT, levels.data() );
-			glPixelStorei( GL_UNPACK_ALIGNMENT, alignment );
-			glBindBuffer( GL_PIXEL_UNPACK_BUFFER, static_cast< GLuint >( unpackBuffer ) );
 			uploadedLevels = levels;
 		}
 	}
@@ -588,8 +801,9 @@ FFResult GlassPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const FFGLTextureStruct& input = *pGL->inputTextures[ 0 ];
 	const FFGLTexCoords      maxUV = GetMaxGLTexCoords( input );
 	const int                width = static_cast< int >( input.Width ), height = static_cast< int >( input.Height );
-	if( !EnsureBuffers( width, height ) )
+	if( width <= 0 || height <= 0 )
 		return FF_FAIL;
+	const HostState hostState;
 
 	// Odsevi potujejo počasi in brez skoka, ko premakneš drsnik. Ovoj pri 10 pi: v shaderju
 	// nastopata le faza in 0,6 faze, obe imata tam celo število obratov.
@@ -597,6 +811,11 @@ FFResult GlassPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const double passed = lastSeconds < 0.0 ? 0.0 : std::max( now - lastSeconds, 0.0 );
 	const double dt  = std::min( passed, 0.1 );
 	lastSeconds      = now;
+	if( !EnsureBuffers( width, height ) )
+	{
+		PassThrough( input );
+		return FF_SUCCESS;
+	}
 	lightPhase       = std::fmod( lightPhase + dt * v[ PT_DRIFT ] / 100.0, 10.0 * 3.14159265358979323846 );
 
 	// ---- 1. Oblika stekla, le ob spremembi ----
@@ -665,10 +884,24 @@ FFResult GlassPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	if( !loggedFirstRender )
 	{
 		loggedFirstRender = true;
-		char buf[ 256 ];
-		std::snprintf( buf, sizeof( buf ), "Glass: first render -- tex %ux%u (hw %ux%u), viewport %ux%u, glass %.0f layout %.0f, %d blur levels",
+		GLint target = 0, format = 0;
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &target );
+		if( target != 0 )
+		{
+			glGetFramebufferAttachmentParameteriv( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &format );
+			GLint kind = 0;
+			glGetFramebufferAttachmentParameteriv( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &kind );
+			if( kind == GL_TEXTURE && format != 0 )
+			{
+				glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( format ) );
+				glGetTexLevelParameteriv( GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format );
+				glBindTexture( GL_TEXTURE_2D, 0 );
+			}
+		}
+		char buf[ 300 ];
+		std::snprintf( buf, sizeof( buf ), "Glass: first render -- tex %ux%u (hw %ux%u), viewport %ux%u, glass %.0f layout %.0f, %d blur levels, target format 0x%x, blend %s",
 		               input.Width, input.Height, input.HardwareWidth, input.HardwareHeight, currentViewport.width, currentViewport.height,
-		               v[ PT_GLASS ], v[ PT_LAYOUT ], blurLevels );
+		               v[ PT_GLASS ], v[ PT_LAYOUT ], blurLevels, format, glIsEnabled( GL_BLEND ) ? "on" : "off" );
 		FFGLLog::LogToHost( buf );
 	}
 	return FF_SUCCESS;
@@ -683,10 +916,10 @@ FFResult GlassPlugin::DeInitGL()
 		glDeleteTextures( 1, &shapeBoxes );
 		shapeTexture = shapeBoxes = 0;
 		std::fill( shapeSize, shapeSize + 4, 0.0f );
-		// Ob morebitnem ponovnem InitGL se oblika naloži znova
-		std::lock_guard< std::mutex > lock( shapeMutex );
-		shapeRequested = true;
-		shapeWake.notify_all();
+		// Ob ponovnem InitGL je ista oblika takoj spet na voljo, brez branja z diska
+		std::lock_guard< std::mutex > lock( loader->mutex );
+		if( loader->ready == nullptr )
+			loader->ready = std::move( shapeShown );
 	}
 	if( levelTexture != 0 )
 		glDeleteTextures( 1, &levelTexture );
@@ -729,23 +962,31 @@ FFResult GlassPlugin::SetTextParameter( unsigned int index, const char* value )
 {
 	if( index != PT_SHAPE_FILE )
 		return FF_SUCCESS;
-	std::lock_guard< std::mutex > lock( shapeMutex );
+	std::lock_guard< std::mutex > lock( loader->mutex );
 	const std::string path = value != nullptr ? value : "";
-	if( path == shapePath )
+	if( path == loader->path )
 		return FF_SUCCESS;// Arena isto pot pošlje večkrat; spremembo datoteke opazi ozadna nit
-	shapePath      = path;
-	shapeRequested = true;
-	if( !shapeThread.joinable() )
-		shapeThread = std::thread( &GlassPlugin::ShapeWorker, this );
-	shapeWake.notify_all();
+	loader->path      = path;
+	loader->requested = true;
+	try
+	{
+		if( !shapeThread.joinable() )
+			shapeThread = std::thread( &GlassPlugin::ShapeWorker, loader );
+	}
+	catch( ... )
+	{
+		loader->path.clear();// da ista pot pri naslednjem klicu poskusi znova
+		FFGLLog::LogToHost( "Glass: shape file NOT loaded: no thread" );
+	}
+	loader->wake.notify_all();
 	return FF_SUCCESS;
 }
 
 char* GlassPlugin::GetTextParameter( unsigned int index )
 {
 	static thread_local std::string out;
-	std::lock_guard< std::mutex >   lock( shapeMutex );
-	out = index == PT_SHAPE_FILE ? shapePath : std::string();
+	std::lock_guard< std::mutex >   lock( loader->mutex );
+	out = index == PT_SHAPE_FILE ? loader->path : std::string();
 	return &out[ 0 ];
 }
 

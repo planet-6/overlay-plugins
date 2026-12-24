@@ -85,7 +85,7 @@ float LodFor( float sigma ) { return max( log2( max( sigma / Px, 1e-4 ) / 0.53 )
 float Band( float x, float w, float soft, float spread )
 {
 	float ww = sqrt( w * w + 0.3 * spread * spread );
-	return w / ww * mix( smoothstep( ww, ww * 0.35, abs( x ) ), exp( -2.2 * x * x / ( ww * ww ) ), soft );
+	return w / ww * mix( 1.0 - smoothstep( ww * 0.35, ww, abs( x ) ), exp( -2.2 * x * x / ( ww * ww ) ), soft );
 }
 
 float Lights( float a, float rough, float soft, float spread )

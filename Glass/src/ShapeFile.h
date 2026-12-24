@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -24,12 +25,14 @@ struct ShapeField
 	int                  panes = 0;
 
 	std::string error;// prazno = uspelo
+	bool        limited = false;// datoteka ima več kosov kot kMaxPanes, odvečnih ni
 
 	static constexpr int kMargin   = 3;
 	static constexpr int kMaxPanes = 2000;
 };
 
-ShapeField LoadShapeFile( const std::string& path );
+// stop: kliče se iz ozadne niti; ko postane true (efekt odstranjujejo), nalaganje takoj odneha
+ShapeField LoadShapeFile( const std::string& path, const std::atomic< bool >* stop = nullptr );
 
 // Čas spremembe in velikost datoteke; 0 = ni je. Za ponovno nalaganje, ko jo shraniš v Illustratorju.
 std::uint64_t ShapeFileSignature( const std::string& path );

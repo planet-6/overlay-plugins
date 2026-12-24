@@ -66,7 +66,7 @@ struct ChaseSettings
 	double decay   = 1.0;// v korakih, 0 = okno sveti cel korak in ugasne naenkrat
 	double waves   = 1.0;// koliko valov je hkrati na steni
 	bool   reverse = false;
-	double minHold = 0.0;// v korakih: najkrajši polni sij, da ga izpuščena sličica ne požre
+	double frame   = 0.0;// v korakih: ena sličica; polni sij traja vsaj dve, da ga izpuščena ne požre
 };
 
 // En udarec: d v korakih od vrha, whole = cela stena (brez pojemanja sveti le pol koraka)

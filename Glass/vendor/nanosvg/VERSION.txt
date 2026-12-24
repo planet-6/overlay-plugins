@@ -1,2 +1,6 @@
 github.com/memononen/nanosvg, commit 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 (2026-07-09)
-One change, marked in the file: NSVG__SUBSAMPLES 5 -> 15 in nanosvgrast.h
+Changes, marked in the files:
+- nanosvgrast.h: NSVG__SUBSAMPLES 5 -> 15
+- nanosvgrast.h: limits on dashes, edges, coordinates and arc divisions ("P6 change"), a broken file cannot loop or fill memory
+- nanosvgrast.h: optional callback "stop" to give up in the middle of a shape
+- nanosvg.h: "class" and "style" inside a CSS style are ignored ("P6 change"), no endless recursion

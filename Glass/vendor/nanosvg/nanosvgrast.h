@@ -122,6 +122,9 @@ typedef struct NSVGcachedPaint {
 
 struct NSVGrasterizer
 {
+	int (*stop)(void* arg);	// P6 change: asked now and then, nonzero = give up (set after nsvgCreateRasterizer)
+	void* stopArg;
+
 	float px, py;
 
 	float tessTol;
@@ -287,12 +290,22 @@ static void nsvg__duplicatePoints(NSVGrasterizer* r)
 	r->npoints2 = r->npoints;
 }
 
+#define NSVG__MAX_EDGES			4000000
+#define NSVG__MAX_DASHES		100000
+
 static void nsvg__addEdge(NSVGrasterizer* r, float x0, float y0, float x1, float y1)
 {
 	NSVGedge* e;
 
 	// Skip horizontal edges
 	if (y0 == y1)
+		return;
+
+	// P6 change: a shape this complex is not a window layout, stop before memory runs out
+	if (r->nedges >= NSVG__MAX_EDGES)
+		return;
+	// P6 change: beyond this the fixed point numbers below overflow (also drops NaN)
+	if (!(fabsf(x0) < 1e6f && fabsf(y0) < 1e6f && fabsf(x1) < 1e6f && fabsf(y1) < 1e6f))
 		return;
 
 	if (r->nedges+1 > r->cedges) {
@@ -602,7 +615,9 @@ static void nsvg__straightJoin(NSVGrasterizer* r, NSVGpoint* left, NSVGpoint* ri
 static int nsvg__curveDivs(float r, float arc, float tol)
 {
 	float da = acosf(r / (r + tol)) * 2.0f;
-	int divs = (int)ceilf(arc / da);
+	int divs;
+	if (!(da > 0.0f) || !(arc / da < 1024.0f)) return 1024;	// P6 change: huge or invalid radius
+	divs = (int)ceilf(arc / da);
 	if (divs < 2) divs = 2;
 	return divs;
 }
@@ -746,6 +761,7 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 	float lineWidth = shape->strokeWidth * scale;
 
 	for (path = shape->paths; path != NULL; path = path->next) {
+		if (r->stop && r->stop(r->stopArg)) return;	// P6 change
 		// Flatten path
 		r->npoints = 0;
 		nsvg__addPathPoint(r, path->pts[0]*scale, path->pts[1]*scale, NSVG_PT_CORNER);
@@ -768,7 +784,7 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 		}
 
 		if (shape->strokeDashCount > 0) {
-			int idash = 0, dashState = 1;
+			int idash = 0, dashState = 1, ndash = 0;	// P6 change: ndash limits both loops
 			float totalDist = 0, dashLen, allDashLen, dashOffset;
 			NSVGpoint cur;
 
@@ -793,13 +809,14 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 			if (dashOffset < 0.0f)
 				dashOffset += allDashLen;
 
-			while (dashOffset > shape->strokeDashArray[idash]) {
+			while (dashOffset > shape->strokeDashArray[idash] && ndash++ < 2 * shape->strokeDashCount) {
 				dashOffset -= shape->strokeDashArray[idash];
 				idash = (idash + 1) % shape->strokeDashCount;
 			}
 			dashLen = (shape->strokeDashArray[idash] - dashOffset) * scale;
 
-			for (j = 1; j < r->npoints2; ) {
+			ndash = 0;
+			for (j = 1; j < r->npoints2 && ndash < NSVG__MAX_DASHES; ) {
 				float dx = r->points2[j].x - cur.x;
 				float dy = r->points2[j].y - cur.y;
 				float dist = sqrtf(dx*dx + dy*dy);
@@ -818,6 +835,7 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 					}
 					// Advance dash pattern
 					dashState = !dashState;
+					ndash++;
 					idash = (idash+1) % shape->strokeDashCount;
 					dashLen = shape->strokeDashArray[idash] * scale;
 					// Restart
@@ -872,6 +890,8 @@ static NSVGactiveEdge* nsvg__addActive(NSVGrasterizer* r, NSVGedge* e, float sta
 	}
 
 	float dxdy = (e->x1 - e->x0) / (e->y1 - e->y0);
+	if (dxdy > 1e6f) dxdy = 1e6f;	// P6 change: see nsvg__addEdge
+	if (dxdy < -1e6f) dxdy = -1e6f;
 //	STBTT_assert(e->y0 <= start_point);
 	// round dx down to avoid going too far
 	if (dxdy < 0)
@@ -1130,6 +1150,7 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 	int xmin, xmax;
 
 	for (y = 0; y < r->height; y++) {
+		if (r->stop && r->stop(r->stopArg)) return;	// P6 change
 		memset(r->scanline, 0, r->width);
 		xmin = r->width;
 		xmax = 0;
@@ -1155,6 +1176,7 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 			// resort the list if needed
 			for (;;) {
 				int changed = 0;
+				if (r->stop && r->stop(r->stopArg)) return;	// P6 change
 				step = &active;
 				while (*step && (*step)->next) {
 					if ((*step)->x > (*step)->next->x) {
@@ -1172,6 +1194,7 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 
 			// insert all edges that start before the center of this scanline -- omit ones that also end on this scanline
 			while (e < r->nedges && r->edges[e].y0 <= scany) {
+				if ((e & 255) == 0 && r->stop && r->stop(r->stopArg)) return;	// P6 change
 				if (r->edges[e].y1 > scany) {
 					NSVGactiveEdge* z = nsvg__addActive(r, &r->edges[e], scany);
 					if (z == NULL) break;

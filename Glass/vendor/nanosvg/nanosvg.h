@@ -1963,6 +1963,10 @@ static int nsvg__parseNameValue(NSVGparser* p, const char* start, const char* en
 	if (n) memcpy(value, val, n);
 	value[n] = 0;
 
+	// P6 change: "class" and "style" are not CSS properties. Honouring them here lets a style refer to
+	// itself (.a{class:a}) and recurse until the stack overflows.
+	if (strcmp(name, "class") == 0 || strcmp(name, "style") == 0)
+		return 0;
 	return nsvg__parseAttr(p, name, value);
 }
 

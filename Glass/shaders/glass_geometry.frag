@@ -373,7 +373,7 @@ void Rib( inout Surface s, vec2 axis, float x, float r, float depth, float seed 
 	float k = depth * ( 1.0 + 0.16 * ( seed - 0.5 ) ) * Refraction;
 	s.tilt += axis * x * 0.62;
 	s.shift -= axis * ( x + 0.25 * x * x * x ) * k;
-	s.body *= mix( 0.5, 1.0, smoothstep( 1.0, 0.74, abs( x ) ) );
+	s.body *= mix( 0.5, 1.0, 1.0 - smoothstep( 0.74, 1.0, abs( x ) ) );
 }
 
 // Rebra se poravnajo na šipo (celo število reber) in niso ožja od 6 pikslov
@@ -407,7 +407,7 @@ Surface SurfaceAt( vec2 p, Pane k, GlassType g )
 		gKey = gKey * 131 + int( floor( ( l.x / span + 0.5 ) * cnt ) ) * 2 + ( u < 0.0 ? 1 : 2 );
 		s.tilt.x += side * 0.2;
 		s.shift.x -= side * 0.05 * Refraction;
-		s.body *= 1.0 - 0.35 * smoothstep( 0.08, 0.0, 1.0 - abs( u ) );
+		s.body *= 1.0 - 0.35 * ( 1.0 - smoothstep( 0.0, 0.08, 1.0 - abs( u ) ) );
 	}
 	else if( Glass == 2 ) // Wide Ribs
 		Ribs( s, l, k, 0, 0.078, 0.095 );
@@ -515,7 +515,8 @@ Record Trace( vec2 p, GlassType g )
 		float line = max( 0.0024, 1.3 * Px );
 		float facing = 0.3 + 0.7 * max( dot( k.n, vec2( -0.5, 0.866 ) ), 0.0 );
 		o.misc.x += through * exp( -inside * inside / ( line * line ) ) * facing * Edges;
-		float dark = 0.55 * exp( -pow( ( inside - 2.6 * line ) / ( 2.0 * line ), 2.0 ) ) * min( Edges, 1.5 );
+		float away = ( inside - 2.6 * line ) / ( 2.0 * line );// kvadrat z množenjem: pow z negativno osnovo ni določen
+		float dark = 0.55 * exp( -away * away ) * min( Edges, 1.5 );
 		o.shift.z *= s.body * ( 1.0 - min( dark, 0.85 ) );
 		// Debelina: ob robu gre svetloba skozi več stekla
 		o.shift.w += exp( -inside / 0.03 ) * 0.7 * min( Edges, 1.0 );

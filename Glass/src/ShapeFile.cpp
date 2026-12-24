@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -23,6 +24,10 @@ constexpr int   kLongSide     = 2048;// tekslov po daljši stranici: 1,6 na piks
 constexpr int   kMinPaneArea  = 24;  // manjši kosi so umazanija (ostanki poti, šum v PNG)
 constexpr float kBackground   = 0.985f;
 constexpr int   kMargin       = ShapeField::kMargin;
+// Pokvarjena ali zlonamerna datoteka ne sme zadržati Arene ali porabiti pomnilnika
+constexpr std::streamoff kMaxBytes   = 32 << 20;
+constexpr std::streamoff kMaxPicture = 256 << 20;
+constexpr int            kMaxSeconds = 30;// na zasedenem računalniku traja dlje, zato z rezervo
 
 // Pokritost teksla z dvema najmočnejšima elementoma. Dva zadoščata za čisto mejo med dotikajočima
 // se oblikama; element 0 = nič.
@@ -74,9 +79,15 @@ struct Canvas
 	}
 };
 
-bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error )
+bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error, const std::atomic< bool >* stop )
 {
-	std::ifstream      file( path, std::ios::binary );
+	std::ifstream file( path, std::ios::binary | std::ios::ate );
+	if( file.tellg() > kMaxBytes )
+	{
+		error = "the SVG is larger than 32 MB";
+		return false;
+	}
+	file.seekg( 0 );
 	std::ostringstream text;
 	text << file.rdbuf();
 	std::string source = text.str();
@@ -97,12 +108,24 @@ bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error )
 		if( ( s->flags & NSVG_FLAGS_VISIBLE ) && s->opacity > 0.0f && ( s->fill.type > NSVG_PAINT_NONE || s->stroke.type > NSVG_PAINT_NONE ) )
 			shapes.push_back( s );
 
+	// Vprašata zanka spodaj in rasterizator sredi oblike: ena sama ima lahko milijone robov
+	struct Limit
+	{
+		const std::atomic< bool >*            stop;
+		std::chrono::steady_clock::time_point end;
+		bool Reached() const { return ( stop != nullptr && *stop ) || std::chrono::steady_clock::now() > end; }
+	} limit{ stop, std::chrono::steady_clock::now() + std::chrono::seconds( kMaxSeconds ) };
+	raster->stop    = []( void* arg ) -> int { return static_cast< Limit* >( arg )->Reached(); };
+	raster->stopArg = &limit;
+
 	std::vector< unsigned char > px;
 	for( NSVGshape* s : shapes )
 	{
 		// Samo izrez okoli elementa, da je tudi datoteka s sto oblikami hitro naložena
-		const float grow = s->stroke.type > NSVG_PAINT_NONE ? s->strokeWidth * std::max( 1.0f, s->miterLimit ) : 0.0f;
-		const auto  clip = []( float v, int hi ) { return static_cast< int >( std::min( std::max( v, 0.0f ), static_cast< float >( hi ) ) ); };
+		// Črta, debelejša od slike, in neskončne vrednosti bi rasterizator zaposlile za vedno
+		const float width = std::isfinite( s->strokeWidth ) ? std::min( s->strokeWidth, 4.0f * kLongSide / scale ) : 0.0f;
+		const float grow  = s->stroke.type > NSVG_PAINT_NONE ? width * std::max( 1.0f, s->miterLimit ) : 0.0f;
+		const auto  clip  = []( float v, int hi ) { return v > 0.0f ? static_cast< int >( std::min( v, static_cast< float >( hi ) ) ) : 0; };// NaN da 0
 		const int   x0 = clip( std::floor( ( s->bounds[ 0 ] - grow ) * scale ) - 1, canvas.artW ), x1 = clip( std::ceil( ( s->bounds[ 2 ] + grow ) * scale ) + 1, canvas.artW );
 		const int   y0 = clip( std::floor( ( s->bounds[ 1 ] - grow ) * scale ) - 1, canvas.artH ), y1 = clip( std::ceil( ( s->bounds[ 3 ] + grow ) * scale ) + 1, canvas.artH );
 		const int   w = x1 - x0, h = y1 - y0;
@@ -113,6 +136,7 @@ bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error )
 		NSVGshape one = *s;
 		one.next      = nullptr;
 		one.opacity   = 1.0f;
+		one.strokeWidth = width;
 		for( NSVGpaint* p : { &one.fill, &one.stroke } )
 			if( p->type > NSVG_PAINT_NONE )
 			{
@@ -123,6 +147,11 @@ bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error )
 		single.shapes    = &one;
 		px.assign( static_cast< size_t >( w ) * h * 4, 0 );
 		nsvgRasterize( raster.get(), &single, static_cast< float >( -x0 ), static_cast< float >( -y0 ), scale, px.data(), w, h, w * 4 );
+		if( limit.Reached() )
+		{
+			error = "the SVG is too complex";
+			return false;
+		}
 
 		if( shapes.size() > 1 )
 		{
@@ -147,6 +176,11 @@ bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error )
 
 bool ReadPicture( const std::string& path, Canvas& canvas, std::string& error )
 {
+	if( std::ifstream( path, std::ios::binary | std::ios::ate ).tellg() > kMaxPicture )
+	{
+		error = "the picture is larger than 256 MB";
+		return false;
+	}
 	struct Release
 	{
 		void operator()( const void* p ) const { if( p ) CFRelease( p ); }
@@ -228,6 +262,7 @@ void Build( const Canvas& canvas, ShapeField& out )
 		if( owner[ start ] == 0 || pane[ start ] != 0 )
 			continue;
 		const int id = panes < ShapeField::kMaxPanes ? panes + 1 : -1;
+		out.limited  = out.limited || id < 0;
 		members.clear();
 		stack.assign( 1, start );
 		pane[ start ] = id;
@@ -402,13 +437,13 @@ std::uint64_t ShapeFileSignature( const std::string& path )
 	return static_cast< std::uint64_t >( s.st_mtimespec.tv_sec ) * 1000003u + static_cast< std::uint64_t >( s.st_mtimespec.tv_nsec ) + static_cast< std::uint64_t >( s.st_size ) * 31u + 1u;
 }
 
-ShapeField LoadShapeFile( const std::string& path )
+ShapeField LoadShapeFile( const std::string& path, const std::atomic< bool >* stop )
 {
 	ShapeField out;
 	Canvas     canvas;
 	if( ShapeFileSignature( path ) == 0 )
 		out.error = "file not found";
-	else if( EndsWith( path, ".svg" ) ? ReadSvg( path, canvas, out.error ) : ReadPicture( path, canvas, out.error ) )
+	else if( EndsWith( path, ".svg" ) ? ReadSvg( path, canvas, out.error, stop ) : ReadPicture( path, canvas, out.error ) )
 	{
 		Build( canvas, out );
 		if( out.panes == 0 )

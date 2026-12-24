@@ -1,7 +1,8 @@
 # Glass: P6 Overlay Glass (`P6GL`)
 
 Makes whatever plays below look like it plays behind glass. Built 2026-12-24 for LED walls
-(5 x 2 m, 1280x512), aspect-independent. First release: v1.1.0.
+(5 x 2 m, 1280x512), aspect-independent. First release: v1.1.0; v1.1.1 is the first one hardened
+for shows (see "Live safety").
 
 ## Use in Arena
 
@@ -66,7 +67,9 @@ unchanged, and the per-frame pass does not know the difference.
   parameter then reads "Shape File (error)", otherwise "Shape File (<panes>)". No file = Full Wall.
 - Edge position comes from the SUM of coverage over 4 texels (`Crossing`), not interpolation:
   interpolation wobbles 0.08 texel on near-horizontal edges and reflections show it as a dashed line.
-- `vendor/nanosvg` (zlib licence) has one marked change: 15 subsamples per scanline instead of 5.
+- `vendor/nanosvg` (zlib licence) has marked changes (`VERSION.txt`): 15 subsamples per scanline instead of 5, and
+  limits so that a broken or hostile SVG cannot recurse, loop or fill memory (found by review after v1.1.0).
+  Loading also gives up after 30 s (asked inside a shape too) or 32 MB (PNG 256 MB), and stops when the effect is removed.
 - A file parameter works in Arena on this Mac: LightPassMixer loads its `.lpack` through one.
 
 ## Window Width / Window Height
@@ -134,8 +137,9 @@ Reverse for patterns without a direction. A hidden parameter keeps its value.
 | 3240x1080 | 3.6 to 8.1 | 1.6 to 2.5 | 4.6 to 7.5 |
 | 3840x2160 | 5.8 to 12.5 | 3.4 to 5.3 | |
 
-CPU per call 0.35 to 0.08 ms on an idle machine. Geometry textures: 20 bytes per pixel (24 with
-Overlap / Lens): 13 MB at 1280x512, 70 MB at 3240x1080, 166 MB at 4K, per instance.
+CPU per call about 0.1 ms on an idle machine. Geometry textures: 26 bytes per pixel: 17 MB at 1280x512, 91 MB
+at 3240x1080, 216 MB at 4K, per instance. The mirror texture always has four channels, although only Overlap
+and Lens need them: switching its format cost a 0.2 s freeze on the first use of those layouts.
 
 What was measured: the glass shape was 70 to 90 % of the old frame, recomputed 8 times per pixel every
 frame although it does not change. The pyramid cost followed the number of passes, not pixels, and was
@@ -145,12 +149,31 @@ downsample, skipping black gaps early.
 Shape File: 0.3 to 0.7 ms at 1280x512, 1.3 to 2.2 ms at 3240x1080 (11 and 640 panes); longest frame while
 a file loads 10.8 ms.
 
+## Live safety (v1.1.1, two reviews and a soak test)
+
+- `WarmUp` draws all passes once at the end of `InitGL` (RGBA8 and RGBA16F target, blend off and on): macOS
+  compiles a shader only on its first draw, which froze the picture 0.24 to 0.5 s. Now 2 to 5 ms; `InitGL` takes 0.3 to
+  0.4 s instead the first time after a change of macOS or shaders.
+- `HostState` puts OpenGL into its default state for our drawing and gives the host's back: colour mask, culling, depth,
+  stencil, polygon mode, samplers, unpack state, active unit. The cached geometry would otherwise keep a
+  foreign state for good; a leftover `ROW_LENGTH` crashed the upload. It also empties units 0 to 6: the SDK's scoped
+  bindings do not, when several are open at once.
+- No GPU memory (or a picture above the size limit): one log line, the video goes on WITHOUT glass, a new try
+  after 1, 2, 4 and then every 8 s. Never a black wall.
+- The loader thread shares only `ShapeLoader` with the effect. No exception leaves it, and a disk that does not answer
+  cannot hold up Arena: after 0.05 s the effect goes and the thread ends on its own.
+- The shape stays in memory, so a new `InitGL` shows it from the first frame.
+- Full light lasts at least one measured frame, so a strobe does not lose flashes at 25 or 30 fps.
+- Known and harmless: macOS keeps about 0.8 MB per created and removed instance (compiled shaders of any
+  plugin, reproduced with a trivial one). Playback itself does not grow.
+
 ## Verify
 
 `tools/run_tests.sh` (all 120 glass x layout pairs: padding never sampled, black stays black; grey
 stays grey; ribs follow the slant; no halo in Transparent; geometry not redrawn without a change; tiny
 pictures; host GL state; SVG parsing, windows from a file against the built-in ones, live
-reload, broken files; beat clock, every chase pattern, order of the panes in every layout, window gaps, panel), `tools/run_tests.sh bench`, and `glass_tool render W H Glass=2 Layout=1 "Chase Decay=200"`
+reload, broken files; beat clock, every chase pattern, order of the panes in every layout, window gaps, panel;
+foreign GL state, new InitGL, no GPU memory, dead disk), `tools/run_tests.sh bench`, and `glass_tool render W H Glass=2 Layout=1 "Chase Decay=200"`
 (rgba frames stdin to stdout) for looking at real videos.
 
 Quality was compared with a 64-subsample reference over all pairs: ribs are closer to it than the old

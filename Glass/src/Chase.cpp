@@ -158,8 +158,8 @@ double ChaseEnvelope( double d, const ChaseSettings& s, bool whole )
 		return u * u * ( 3.0 - 2.0 * u );
 	}
 	// Blisk cele stene mora pred naslednjim ugasniti, sicer hiter strobe ne utripa: polni sij vzame
-	// največ tretjino koraka, pojemanje pri Decay 100 pa se konča s korakom
-	const double least = whole ? std::min( s.minHold, 0.35 ) : s.minHold;
+	// največ tretjino koraka (pri počasni sliki eno sličico), pojemanje pri Decay 100 pa se konča s korakom
+	const double least = whole ? std::max( std::min( 2.0 * s.frame, 0.35 ), std::min( 1.1 * s.frame, 0.55 ) ) : 2.0 * s.frame;
 	const double hold  = std::max( ( whole ? 0.5 : 1.0 ) * std::max( 0.0, 1.0 - s.decay ), least );
 	if( d < hold )
 		return 1.0;
@@ -219,7 +219,7 @@ void ChaseLevels( const PaneOrder& order, const ChaseSettings& s, double step, s
 	}
 	const bool         whole = s.pattern == CP_STROBE || s.pattern == CP_IMPACT;
 	const std::int64_t now   = static_cast< std::int64_t >( std::floor( step ) );
-	const int          back  = 1 + static_cast< int >( std::ceil( std::max( s.decay, 0.0 ) + s.minHold ) );
+	const int          back  = 1 + static_cast< int >( std::ceil( std::max( s.decay, 0.0 ) + 2.0 * s.frame ) );
 	for( std::int64_t k = now - back; k <= now + 1; ++k )
 	{
 		const double e = ChaseEnvelope( step - static_cast< double >( k ), s, whole );

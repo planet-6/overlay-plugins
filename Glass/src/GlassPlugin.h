@@ -82,7 +82,10 @@ private:
 	void   AddPercent( unsigned int index, const char* name, float hi );
 	void   UpdateVisibility( bool raiseEvent );
 	double NowSeconds() const;
+	void   WarmUp();
+	bool   Allocate( int width, int height );
 	bool   EnsureBuffers( int width, int height );
+	void   PassThrough( const FFGLTextureStruct& input );
 	void   UpdateGeometry( const float* v );
 	void   ReleaseBuffers();
 
@@ -98,6 +101,8 @@ private:
 	GLuint blurTexture = 0;// RGBA16F, stopnja 0 je pol slike, zadnja ima krajšo stranico vsaj 4 px
 	int    blurLevels  = 0;
 	int    bufferWidth = 0, bufferHeight = 0;
+	int    failedWidth = 0, failedHeight = 0;// za to velikost zadnjič ni bilo pomnilnika
+	double failedAt    = 0.0, failedWait = 1.0;
 
 	// Shranjena oblika stekla (glej glass_geometry.frag) in nastavitve, za katere velja
 	static constexpr int kGeometryTextures = 4;
@@ -107,23 +112,30 @@ private:
 	float                geometryKey[ kGeometryKeys ]  = {};
 	bool                 geometryValid     = false;
 	int                  nextStrip         = 0;// naslednji pas končne kakovosti
-	bool                 mirrorTwoLayers   = false, mirrorAllocated = false;
 
 	// ---- Postavitev iz datoteke ----
 	// Nalaga jo ozadna nit (nekaj desetink sekunde bi sicer zataknilo sliko); enkrat na sekundo
 	// tudi pogleda, ali je datoteka na disku nova. Izrisna nit samo prevzame gotovo polje.
-	void                          ShapeWorker();
-	void                          TakeShape();
-	std::thread                   shapeThread;
-	std::mutex                    shapeMutex;// varuje naslednjih pet
-	std::condition_variable       shapeWake;
-	std::string                   shapePath;
-	bool                          shapeRequested = false;
-	bool                          shapeQuit      = false;
-	std::unique_ptr< ShapeField > shapeReady;
+	// Stanje si nit in efekt delita: če disk ne odgovarja, efekt odide brez čakanja nanjo.
+	struct ShapeLoader
+	{
+		std::mutex                    mutex;// varuje vse razen quit
+		std::condition_variable       wake;
+		std::string                   path;
+		bool                          requested = false;
+		bool                          finished  = false;
+		int                           retries   = 0;// zaporednih neuspehov zaradi pomnilnika
+		std::unique_ptr< ShapeField > ready;
+		std::atomic< bool >           quit{ false };// bere ga tudi nalaganje, brez ključavnice
+	};
+	static void                    ShapeWorker( std::shared_ptr< ShapeLoader > shared );
+	void                           TakeShape();
+	std::shared_ptr< ShapeLoader > loader = std::make_shared< ShapeLoader >();
+	std::thread                    shapeThread;
 	// Samo izrisna nit
 	GLuint shapeTexture = 0, shapeBoxes = 0;
 	float  shapeSize[ 4 ] = {};
+	std::unique_ptr< ShapeField > shapeShown;// trenutna oblika, za ponoven InitGL
 	float  shapeBottom    = 0.0f;
 	int    shapePanes     = 0;
 	int    shapeSerial    = 0;// nova oblika = nov izris geometrije
@@ -146,6 +158,7 @@ private:
 	double               lastLength   = 0.0;
 	double               originBeats  = 0.0;// tu je vzorec začel pri prvem oknu
 	std::atomic< bool >  beatInfoSeen{ false };
+	double               frameSeconds = 1.0 / 60.0;
 	double               chaseSeconds = 0.0;// za en sam zapis o taktu v dnevnik
 	double               loggedBeats  = 0.0;
 	int                  chaseFrames = 0, phaseMoves = 0;

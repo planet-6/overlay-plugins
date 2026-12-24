@@ -17,6 +17,10 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 static int checks = 0, failures = 0;
 #define CHECK( c, ... )                                          \
 	do                                                           \
@@ -121,7 +125,14 @@ struct Host
 		glGetIntegerv( GL_FRAMEBUFFER_BINDING, &f );
 		glGetIntegerv( GL_VIEWPORT, vp );
 		glGetIntegerv( GL_ACTIVE_TEXTURE, &unit );
-		glGetIntegerv( GL_TEXTURE_BINDING_2D, &t );
+		for( int i = 0; i < 9; ++i )
+		{
+			GLint bound = 0;
+			glActiveTexture( GL_TEXTURE0 + i );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &bound );
+			t += bound;
+		}
+		glActiveTexture( GL_TEXTURE0 );
 		stateKept = stateKept && f == GLint( fbo ) && vp[ 2 ] == w && vp[ 3 ] == h && glIsEnabled( GL_BLEND ) && unit == GL_TEXTURE0 && t == 0;
 		return ok && glGetError() == GL_NO_ERROR;
 	}
@@ -180,6 +191,33 @@ static void TestShapes()
 	{
 		const ShapeField f = LoadShapeFile( WriteFile( "bad.svg", bad ) );
 		CHECK( f.panes == 0 && !f.error.empty(), "bad file accepted: %s", bad.c_str() );
+	}
+	// Datoteke, ki so nekoč sesule ali za vedno zaposlile bralnik: vsaka mora biti hitro mimo
+	const std::string frame = "<rect x='100' y='100' width='600' height='600' fill='none' stroke='red' ";
+	for( const std::string& evil : { std::string( "<style>.a{class:a}</style><rect class='a' x='9' y='9' width='300' height='300'/>" ),
+	                                 std::string( "<style>.a{class:b}.b{class:a}</style><rect class='a' x='9' y='9' width='300' height='300'/>" ),
+	                                 frame + "stroke-width='1e12' stroke-linejoin='round' stroke-linecap='round'/>", frame + "stroke-width='1e30' stroke-linejoin='round'/>",
+	                                 frame + "stroke-width='20' stroke-dasharray='nan 1e400' stroke-dashoffset='1e38'/>", frame + "stroke-width='20' stroke-dasharray='0.0000001'/>",
+	                                 std::string( "<path d='M0 0L1e12 1e12' fill='none' stroke='red' stroke-width='9' stroke-dasharray='1'/>" ),
+	                                 std::string( "<path d='M-1e30 0L1e30 5L3e38 -3e38Z'/><circle cx='5' cy='5' r='1e35'/>" ) } )
+	{
+		const auto t0 = std::chrono::steady_clock::now();
+		LoadShapeFile( WriteFile( "evil.svg", Svg( evil ) ) );
+		const double took = std::chrono::duration< double >( std::chrono::steady_clock::now() - t0 ).count();
+		CHECK( took < 3.0, "%.1f s for %s", took, evil.c_str() );
+	}
+	// Efekt se da odstraniti sredi dolgega nalaganja
+	{
+		std::string many;
+		for( int i = 0; i < 3000; ++i )
+			many += "<rect x='" + std::to_string( i % 400 ) + "' y='3' width='2000' height='1000'/>";
+		std::unique_ptr< GlassPlugin > p( new GlassPlugin() );
+		p->SetTextParameter( PT_SHAPE_FILE, WriteFile( "many.svg", Svg( many ) ).c_str() );
+		std::this_thread::sleep_for( std::chrono::milliseconds( 300 ) );
+		const auto t0 = std::chrono::steady_clock::now();
+		p.reset();
+		const double took = std::chrono::duration< double >( std::chrono::steady_clock::now() - t0 ).count();
+		CHECK( took < 0.5, "removing the effect waited %.1f s for the file", took );
 	}
 	CHECK( !LoadShapeFile( WriteFile( "bad.png", "not a picture" ) ).error.empty(), "bad png accepted" );
 	CHECK( !LoadShapeFile( "/no/such/file.svg" ).error.empty(), "missing file accepted" );
@@ -524,6 +562,48 @@ static void TestChase()
 	set( PT_STEP, 2 );
 	set( PT_DECAY, 0 );
 
+	// Pri 25 in 30 sličicah na sekundo noben blisk ne pade med dve sličici
+	for( double fps : { 25.0, 30.0 } )
+		for( int step : { 2, 3, 4 } )
+		{
+			set( PT_STEP, step );
+			set( PT_DECAY, 0 );
+			host.step = 1.0 / fps;
+			for( int i = 0; i < 90; ++i )
+				at( from + i * 2.0 / fps );
+			int  flashes = 0;
+			bool up      = true;
+			at( from + 0.99 );
+			for( int i = 0; i < int( fps * 4.0 ); ++i )
+			{
+				const int now = at( from + 0.0137 + i * 2.0 / fps )[ ( H / 2 * W + 640 ) * 4 ];
+				flashes += !up && now > 100;
+				up = now > 100;
+			}
+			host.step = 0.0;
+			CHECK( std::abs( flashes - int( 8.0 / lengths[ step ] ) ) <= 1, "strobe %.3f beat at %.0f fps: %d flashes in 8 beats", lengths[ step ], fps, flashes );
+		}
+	// 1/8 dobe pri 30 sličicah: na korak prideta slabi dve, vsak blisk mora vseeno priti na eno od njiju
+	{
+		set( PT_STEP, 5 );
+		host.step = 1.0 / 30.0;
+		for( int i = 0; i < 90; ++i )
+			at( from + i / 15.0 );
+		std::vector< bool > seen( 64, false );
+		for( int i = 0; i < 119; ++i )
+		{
+			const double b = 0.0137 + i / 15.0;
+			if( at( from + b )[ ( H / 2 * W + 640 ) * 4 ] > 100 )
+				seen[ static_cast< size_t >( b * 8.0 ) ] = true;
+		}
+		host.step        = 0.0;
+		const long shown = std::count( seen.begin(), seen.end(), true );
+		CHECK( shown >= 63, "1/8 beat at 30 fps shows %ld of 64 flashes", shown );
+	}
+	set( PT_STEP, 2 );
+	host.now += 1.0;
+	at( from + 0.5 );
+
 	// Sweep: pas nikoli ne zapusti stene
 	set( PT_LAYOUT, 0 );
 	set( PT_CHASE, CP_SWEEP );
@@ -729,6 +809,132 @@ static void TestPanel()
 	}
 }
 
+// Kar lahko gostitelj pusti za sabo, ne sme ne pokvariti slike ne sesuti nalaganja oblike
+static void TestHost()
+{
+	const int   W = 640, H = 256;
+	const Bytes video = Fill( W, H, 150, 120, 90 );
+	WriteFile( "host.svg", Svg( "<circle cx='900' cy='500' r='300'/><rect x='1500' y='200' width='600' height='600'/>" ) );
+	auto picture = [ & ]( int dirty ) {
+		Host host( W, H, 0 );
+		host.Upload( video );
+		GLuint buffer = 0, sampler = 0;
+		glGenBuffers( 1, &buffer );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, buffer );
+		glBufferData( GL_PIXEL_UNPACK_BUFFER, 64, nullptr, GL_STREAM_DRAW );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glGenSamplers( 1, &sampler );
+		glSamplerParameteri( sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		switch( dirty )
+		{
+		case 1: glColorMask( GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE ); break;
+		case 2: glEnable( GL_CULL_FACE ); break;
+		case 3: glPolygonMode( GL_FRONT_AND_BACK, GL_LINE ); break;
+		case 4: glPixelStorei( GL_UNPACK_ROW_LENGTH, 7680 ); break;
+		case 5: glPixelStorei( GL_UNPACK_SKIP_PIXELS, 4000 ); break;
+		case 6: glBindBuffer( GL_PIXEL_UNPACK_BUFFER, buffer ); break;
+		case 7:
+			for( int i = 0; i < 7; ++i )
+				glBindSampler( i, sampler );
+			break;
+		}
+		host.plugin->SetFloatParameter( PT_LAYOUT, 12 );
+		host.plugin->SetFloatParameter( PT_FROST, 40 );
+		host.plugin->SetFloatParameter( PT_DRIFT, 0 );
+		host.plugin->SetFloatParameter( PT_CHASE, CP_ODD_EVEN );
+		host.step = 0.0;
+		CHECK( host.Shape( std::string( TEST_OUT_DIR ) + "/host.svg" ), "shape not loaded with dirty state %d", dirty );
+		for( int i = 0; i < 20; ++i )
+			CHECK( host.Draw(), "draw with dirty state %d", dirty );
+		CHECK( host.stateKept, "state after drawing with dirty state %d", dirty );
+		GLint kept[ 7 ] = {}, mode[ 2 ] = {};
+		GLboolean mask[ 4 ];
+		glGetBooleanv( GL_COLOR_WRITEMASK, mask );
+		glGetIntegerv( GL_POLYGON_MODE, mode );
+		glGetIntegerv( GL_UNPACK_ROW_LENGTH, &kept[ 0 ] );
+		glGetIntegerv( GL_UNPACK_SKIP_PIXELS, &kept[ 1 ] );
+		glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &kept[ 2 ] );
+		glGetIntegerv( GL_SAMPLER_BINDING, &kept[ 3 ] );
+		CHECK( ( mask[ 0 ] == GL_FALSE ) == ( dirty == 1 ) && bool( glIsEnabled( GL_CULL_FACE ) ) == ( dirty == 2 ) && ( mode[ 0 ] == GL_LINE ) == ( dirty == 3 ) &&
+		           ( kept[ 0 ] != 0 ) == ( dirty == 4 ) && ( kept[ 1 ] != 0 ) == ( dirty == 5 ) && ( kept[ 2 ] != 0 ) == ( dirty == 6 ) && ( kept[ 3 ] != 0 ) == ( dirty == 7 ),
+		       "dirty state %d not given back", dirty );
+		glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+		glDisable( GL_CULL_FACE );
+		glPolygonMode( GL_FRONT_AND_BACK, GL_FILL );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 0 );
+		glPixelStorei( GL_UNPACK_SKIP_PIXELS, 0 );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		for( int i = 0; i < 7; ++i )
+			glBindSampler( i, 0 );
+		glDeleteBuffers( 1, &buffer );
+		glDeleteSamplers( 1, &sampler );
+		return host.Read();
+	};
+	const Bytes clean = picture( 0 );
+	for( int dirty = 1; dirty <= 7; ++dirty )
+		CHECK( picture( dirty ) == clean, "host state %d changes the picture", dirty );
+
+	// Ponoven InitGL: ista oblika že v prvi sličici, nič celozaslonskega vmes
+	{
+		Host host( W, H, 0 );
+		host.Upload( video );
+		host.step = 0.0;
+		host.plugin->SetFloatParameter( PT_DRIFT, 0 );
+		host.plugin->SetFloatParameter( PT_LAYOUT, 12 );
+		host.Shape( std::string( TEST_OUT_DIR ) + "/host.svg" );
+		for( int i = 0; i < 20; ++i )
+			host.Draw();
+		const Bytes        before = host.Read();
+		FFGLViewportStruct vp     = { 0, 0, FFUInt32( W ), FFUInt32( H ) };
+		host.plugin->DeInitGL();
+		CHECK( host.plugin->InitGL( &vp ) == FF_SUCCESS, "second InitGL" );
+		host.Draw();
+		const Bytes first = host.Read();
+		long        lit = 0, was = 0;
+		for( size_t i = 0; i < first.size(); i += 4 )
+		{
+			lit += first[ i ] > 20;
+			was += before[ i ] > 20;
+		}
+		CHECK( std::labs( lit - was ) < 600, "first frame after a new InitGL: %ld lit pixels, before %ld", lit, was );
+		for( int i = 0; i < 20; ++i )
+			host.Draw();
+		CHECK( host.Read() == before, "picture differs after a new InitGL" );
+
+		// Ni pomnilnika (tu: slika, večja od dovoljene): video teče naprej brez stekla, potem se steklo vrne
+		glBindFramebuffer( GL_FRAMEBUFFER, host.fbo );
+		glClearColor( 0, 0, 0, 0 );
+		glClear( GL_COLOR_BUFFER_BIT );
+		FFGLTextureStruct   huge = { 40000, FFUInt32( H ), 40000, FFUInt32( H ), host.in };
+		FFGLTextureStruct*  list = &huge;
+		ProcessOpenGLStruct gl   = { 1, &list, host.fbo };
+		CHECK( host.plugin->ProcessOpenGL( &gl ) == FF_SUCCESS && glGetError() == GL_NO_ERROR, "a size without memory must not fail" );
+		CHECK( host.Read()[ ( H / 2 * W ) * 4 ] > 100, "no video without glass" );
+		for( int i = 0; i < 20; ++i )
+			host.Draw();
+		CHECK( host.Read() == before, "glass does not come back" );
+	}
+
+	// Datoteka na disku, ki ne odgovarja (cev brez pisca): odstranitev efekta ne sme čakati nanjo
+	{
+		const std::string pipe = std::string( TEST_OUT_DIR ) + "/pipe.svg";
+		std::remove( pipe.c_str() );
+		mkfifo( pipe.c_str(), 0600 );
+		std::unique_ptr< GlassPlugin > p( new GlassPlugin() );
+		p->SetTextParameter( PT_SHAPE_FILE, pipe.c_str() );
+		std::this_thread::sleep_for( std::chrono::milliseconds( 200 ) );
+		const auto t0 = std::chrono::steady_clock::now();
+		p.reset();
+		const double took = std::chrono::duration< double >( std::chrono::steady_clock::now() - t0 ).count();
+		CHECK( took < 0.2, "removing the effect waited %.2f s for a dead disk", took );
+		const int end = open( pipe.c_str(), O_WRONLY | O_NONBLOCK );// spusti nit
+		if( end >= 0 )
+			close( end );
+		std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+		std::remove( pipe.c_str() );
+	}
+}
+
 static int Test()
 {
 	TestPanel();
@@ -736,6 +942,7 @@ static int Test()
 	TestPatterns();
 	TestChase();
 	TestShapes();
+	TestHost();
 	const int W = 640, H = 256;
 	Host      host( W, H, 40 );
 	auto      set = [ & ]( unsigned i, float v ) { host.plugin->SetFloatParameter( i, v ); };
