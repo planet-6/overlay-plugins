@@ -27,7 +27,7 @@ were learned there the hard way.
 | `Datamosh/` | P6 Overlay Mosh | `P6DM` | 168 | 1.15 / 3.89, about 15 % less on mostly black content; ~50 MB VRAM at 1080p |
 | `PixelSort/` | P6 Overlay Sort | `P6PS` | 305 | 1.18 / 4.27 (exact sort), about 15 % less on mostly black content; 45° 1.86 / 7.32 |
 | `BlobTrack/` | P6 Overlay Blobs | `P6BT` | 303 | 0.37 / 1.37 + ~0.2 ms CPU (async readback) |
-| `Glass/` | P6 Overlay Glass | `P6GL` | 5280 | 1.0 to 1.6 / 3.4 to 5.3 by glass and layout (2026-12-24, TouchDesigner open); 1280x512 0.36 to 0.57 |
+| `Glass/` | P6 Overlay Glass | `P6GL` | 5494 | 1.0 to 1.6 / 3.4 to 5.3 by glass and layout (2026-12-24, TouchDesigner open); 1280x512 0.36 to 0.57 |
 
 Display names were "P6 …", then "Planet 6 …", and became "P6 Overlay …" on
 2026-12-02 at the user's request. The prefix leaves 5 of FFGL's 16 characters,

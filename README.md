@@ -106,7 +106,7 @@ Difference/tools/run_tests.sh
 ### Making a release
 
 ```sh
-scripts/make_release.sh v1.1.0      # --skip-tests skips the suites
+scripts/make_release.sh v1.1.1      # --skip-tests skips the suites
 ```
 
 refuses a working tree with uncommitted changes (unless `--allow-dirty`) and
@@ -402,5 +402,5 @@ Glowbow palettes come from the R package
 [Thermimage](https://github.com/gtatters/Thermimage) (GPL-3.0), which extracted
 them from FLIR camera files; Inferno and Magma are matplotlib's (CC0). P6
 Overlay Glass reads SVG files with [NanoSVG](https://github.com/memononen/nanosvg)
-(zlib licence, one marked change, `Glass/vendor/nanosvg`). The
+(zlib licence, changes marked, `Glass/vendor/nanosvg`). The
 FFGL SDK in `vendor/ffgl` is Resolume's, under its own BSD-style licence.
