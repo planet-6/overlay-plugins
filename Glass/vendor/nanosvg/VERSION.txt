@@ -1,0 +1,2 @@
+github.com/memononen/nanosvg, commit 239e102ec2c691f2902e20ace2ed36ee4a35cfe6 (2026-07-09)
+One change, marked in the file: NSVG__SUBSAMPLES 5 -> 15 in nanosvgrast.h
