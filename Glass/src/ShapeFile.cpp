@@ -27,6 +27,7 @@ constexpr int   kMargin       = ShapeField::kMargin;
 // Pokvarjena ali zlonamerna datoteka ne sme zadržati Arene ali porabiti pomnilnika
 constexpr std::streamoff kMaxBytes   = 32 << 20;
 constexpr std::streamoff kMaxPicture = 256 << 20;
+constexpr double         kMaxPixels  = 100e6;// majhna datoteka PNG lahko skriva ogromno sliko
 constexpr int            kMaxSeconds = 30;// na zasedenem računalniku traja dlje, zato z rezervo
 
 // Pokritost teksla z dvema najmočnejšima elementoma. Dva zadoščata za čisto mejo med dotikajočima
@@ -93,8 +94,23 @@ bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error, const
 	std::string source = text.str();
 	const bool  hasText = source.find( "<text" ) != std::string::npos, hasUse = source.find( "<use" ) != std::string::npos;
 
-	std::unique_ptr< NSVGimage, void ( * )( NSVGimage* ) >           image( nsvgParse( &source[ 0 ], "px", 96.0f ), nsvgDelete );
+	// Vprašajo ga branje datoteke, zanka spodaj in rasterizator sredi oblike: ena sama ima lahko milijone robov
+	struct Limit
+	{
+		const std::atomic< bool >*            stop;
+		std::chrono::steady_clock::time_point end;
+		bool Reached() const { return ( stop != nullptr && *stop ) || std::chrono::steady_clock::now() > end; }
+	} limit{ stop, std::chrono::steady_clock::now() + std::chrono::seconds( kMaxSeconds ) };
+	const auto asked  = []( void* arg ) -> int { return static_cast< Limit* >( arg )->Reached(); };
+	int        gaveUp = 0;
+
+	std::unique_ptr< NSVGimage, void ( * )( NSVGimage* ) >           image( nsvgParseLimited( &source[ 0 ], "px", 96.0f, asked, &limit, &gaveUp ), nsvgDelete );
 	std::unique_ptr< NSVGrasterizer, void ( * )( NSVGrasterizer* ) > raster( nsvgCreateRasterizer(), nsvgDeleteRasterizer );
+	if( gaveUp )
+	{
+		error = "the SVG is too complex";
+		return false;
+	}
 	if( !image || !raster || !( image->width > 0.0f ) || !( image->height > 0.0f ) )
 	{
 		error = "not a readable SVG (no size or viewBox)";
@@ -108,14 +124,7 @@ bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error, const
 		if( ( s->flags & NSVG_FLAGS_VISIBLE ) && s->opacity > 0.0f && ( s->fill.type > NSVG_PAINT_NONE || s->stroke.type > NSVG_PAINT_NONE ) )
 			shapes.push_back( s );
 
-	// Vprašata zanka spodaj in rasterizator sredi oblike: ena sama ima lahko milijone robov
-	struct Limit
-	{
-		const std::atomic< bool >*            stop;
-		std::chrono::steady_clock::time_point end;
-		bool Reached() const { return ( stop != nullptr && *stop ) || std::chrono::steady_clock::now() > end; }
-	} limit{ stop, std::chrono::steady_clock::now() + std::chrono::seconds( kMaxSeconds ) };
-	raster->stop    = []( void* arg ) -> int { return static_cast< Limit* >( arg )->Reached(); };
+	raster->stop    = asked;
 	raster->stopArg = &limit;
 
 	std::vector< unsigned char > px;
@@ -147,7 +156,7 @@ bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error, const
 		single.shapes    = &one;
 		px.assign( static_cast< size_t >( w ) * h * 4, 0 );
 		nsvgRasterize( raster.get(), &single, static_cast< float >( -x0 ), static_cast< float >( -y0 ), scale, px.data(), w, h, w * 4 );
-		if( limit.Reached() )
+		if( raster->full || limit.Reached() )
 		{
 			error = "the SVG is too complex";
 			return false;
@@ -191,6 +200,13 @@ bool ReadPicture( const std::string& path, Canvas& canvas, std::string& error )
 	if( image == nullptr )
 	{
 		error = "not a readable picture";
+		return false;
+	}
+	// Do tu je prebrana samo glava, točke se razširijo šele ob risanju
+	if( static_cast< double >( CGImageGetWidth( image ) ) * static_cast< double >( CGImageGetHeight( image ) ) > kMaxPixels )
+	{
+		CGImageRelease( image );
+		error = "the picture has more than 100 megapixels";
 		return false;
 	}
 	canvas.Init( static_cast< double >( CGImageGetWidth( image ) ), static_cast< double >( CGImageGetHeight( image ) ) );

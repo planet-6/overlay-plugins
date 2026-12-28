@@ -69,7 +69,7 @@ unchanged, and the per-frame pass does not know the difference.
   interpolation wobbles 0.08 texel on near-horizontal edges and reflections show it as a dashed line.
 - `vendor/nanosvg` (zlib licence) has marked changes (`VERSION.txt`): 15 subsamples per scanline instead of 5, and
   limits so that a broken or hostile SVG cannot recurse, loop or fill memory (found by review after v1.1.0).
-  Loading also gives up after 30 s (asked inside a shape too) or 32 MB (PNG 256 MB), and stops when the effect is removed.
+  Loading also gives up after 30 s (asked inside a shape too) or 32 MB (PNG 256 MB or 100 megapixels), and stops when the effect is removed.
 - A file parameter works in Arena on this Mac: LightPassMixer loads its `.lpack` through one.
 
 ## Window Width / Window Height
@@ -160,6 +160,8 @@ a file loads 10.8 ms.
   bindings do not, when several are open at once.
 - No GPU memory (or a picture above the size limit): one log line, the video goes on WITHOUT glass, a new try
   after 1, 2, 4 and then every 8 s. Never a black wall.
+- Parsing the SVG has the same time limit (styles times class names took minutes) and at most 256 MB; one shape has at most
+  a million points. Over a limit: "the SVG is too complex", the shape before it stays.
 - The loader thread shares only `ShapeLoader` with the effect. No exception leaves it, and a disk that does not answer
   cannot hold up Arena: after 0.05 s the effect goes and the thread ends on its own.
 - The shape stays in memory, so a new `InitGL` shows it from the first frame.

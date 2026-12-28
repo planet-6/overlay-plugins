@@ -17,6 +17,9 @@
 #include <thread>
 #include <vector>
 
+#include <CoreGraphics/CoreGraphics.h>
+#include <ImageIO/ImageIO.h>
+
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -913,6 +916,58 @@ static void TestHost()
 		for( int i = 0; i < 20; ++i )
 			host.Draw();
 		CHECK( host.Read() == before, "glass does not come back" );
+	}
+
+	// Majhne datoteke, ki bi porabile gigabajte ali ure: krivulje, slogi krat razredi, ogromna slika
+	{
+		const auto many = []( const char* part, int count ) {
+			std::string all;
+			for( int i = 0; i < count; ++i )
+				all += part;
+			return all;
+		};
+		std::string styles = "<style>";
+		for( int i = 0; i < 60000; ++i )
+			styles += ".a" + std::to_string( i ) + "{fill:#fff}";
+		WriteFile( "bomb_curves.svg", Svg( "<path d='M0 0" + many( "C99999 99999 -99999 99999 9 1C99999 99999 -99999 99999 1 9", 5000 ) + "Z'/>" ) );
+		WriteFile( "bomb_points.svg", Svg( "<path d='M0 0h" + many( "1 ", 9000000 ) + "'/>" ) );
+		WriteFile( "bomb_styles.svg", Svg( styles + "</style><path class='" + many( "z ", 2000000 ) + "' d='M0 0h9v9z'/>" ) );
+		for( const char* name : { "bomb_curves.svg", "bomb_points.svg" } )
+			CHECK( LoadShapeFile( std::string( TEST_OUT_DIR ) + "/" + name ).error == "the SVG is too complex", "%s was not refused", name );
+
+		// Branje te datoteke traja minute: odstranitev efekta ga mora ustaviti
+		std::atomic< bool > stop( false );
+		std::thread         other( [ &stop ] {
+            std::this_thread::sleep_for( std::chrono::milliseconds( 300 ) );
+            stop = true;
+        } );
+		const auto   t0    = std::chrono::steady_clock::now();
+		const auto   field = LoadShapeFile( std::string( TEST_OUT_DIR ) + "/bomb_styles.svg", &stop );
+		const double took  = std::chrono::duration< double >( std::chrono::steady_clock::now() - t0 ).count();
+		other.join();
+		CHECK( !field.error.empty() && took < 3.0, "parsing did not stop: %.1f s", took );
+
+		// Črna slika z 10100 x 10000 točkami: na disku nekaj kilobajtov, zavrnjena že po velikosti
+		{
+			const size_t      w = 10100, h = 10000, row = ( w + 7 ) / 8;
+			const Bytes       black( row * h, 0 );
+			const std::string path  = std::string( TEST_OUT_DIR ) + "/bomb.png";
+			CGColorSpaceRef   space = CGColorSpaceCreateDeviceGray();
+			CGDataProviderRef data  = CGDataProviderCreateWithData( nullptr, black.data(), black.size(), nullptr );
+			CGImageRef        image = CGImageCreate( w, h, 1, 1, row, space, CGBitmapInfo( kCGImageAlphaNone ), data, nullptr, false, kCGRenderingIntentDefault );
+			CFURLRef          url   = CFURLCreateFromFileSystemRepresentation( nullptr, reinterpret_cast< const UInt8* >( path.data() ), CFIndex( path.size() ), false );
+			CGImageDestinationRef out = CGImageDestinationCreateWithURL( url, CFSTR( "public.png" ), 1, nullptr );
+			CGImageDestinationAddImage( out, image, nullptr );
+			CHECK( CGImageDestinationFinalize( out ), "test picture not written" );
+			CFRelease( out );
+			CFRelease( url );
+			CGImageRelease( image );
+			CGDataProviderRelease( data );
+			CGColorSpaceRelease( space );
+		}
+		CHECK( LoadShapeFile( std::string( TEST_OUT_DIR ) + "/bomb.png" ).error.find( "megapixels" ) != std::string::npos, "a huge picture was not refused" );
+		for( const char* name : { "bomb_curves.svg", "bomb_points.svg", "bomb_styles.svg", "bomb.png" } )
+			std::remove( ( std::string( TEST_OUT_DIR ) + "/" + name ).c_str() );
 	}
 
 	// Datoteka na disku, ki ne odgovarja (cev brez pisca): odstranitev efekta ne sme čakati nanjo

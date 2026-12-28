@@ -179,6 +179,8 @@ NSVGimage* nsvgParseFromFile(const char* filename, const char* units, float dpi)
 // Parses SVG file from a null terminated string, returns SVG image as paths.
 // Important note: changes the string.
 NSVGimage* nsvgParse(char* input, const char* units, float dpi);
+// P6 change: gives up (the image is then incomplete, *gaveUp = 1) when stop returns nonzero or the image needs too much memory.
+NSVGimage* nsvgParseLimited(char* input, const char* units, float dpi, int (*stop)(void* arg), void* stopArg, int* gaveUp);
 
 // Duplicates a path.
 NSVGpath* nsvgDuplicatePath(NSVGpath* p);
@@ -473,7 +475,27 @@ typedef struct NSVGparser
 	char pathFlag;
 	char defsFlag;
 	char styleFlag;
+	int (*stop)(void* arg);	// P6 change: see nsvgParseLimited
+	void* stopArg;
+	int stopped;
+	size_t bytes;
 } NSVGparser;
+
+// P6 change: counts the memory the image needs and asks whether to go on; nonzero = give up
+#define NSVG_MAX_BYTES ((size_t)256 << 20)
+static int nsvg__spend(NSVGparser* p, size_t bytes)
+{
+	p->bytes += bytes;
+	if (p->bytes > NSVG_MAX_BYTES)
+		p->stopped = 1;
+	return p->stopped;
+}
+static int nsvg__giveUp(NSVGparser* p)
+{
+	if (!p->stopped && p->stop && p->stop(p->stopArg))
+		p->stopped = 1;
+	return p->stopped;
+}
 
 static void nsvg__xformIdentity(float* t)
 {
@@ -731,6 +753,7 @@ static void nsvg__resetPath(NSVGparser* p)
 
 static void nsvg__addPoint(NSVGparser* p, float x, float y)
 {
+	if (nsvg__spend(p, 4*sizeof(float))) return;	// P6 change
 	if (p->npts+1 > p->cpts) {
 		p->cpts = p->cpts ? p->cpts*2 : 8;
 		p->pts = (float*)realloc(p->pts, p->cpts*2*sizeof(float));
@@ -1847,6 +1870,7 @@ static void nsvg__applyClassStyles(NSVGparser* p, const char* value)
 		while (*cur && !nsvg__isspace(*cur))
 			cur++;
 		classLen = (size_t)(cur - classStart);
+		if (nsvg__giveUp(p)) return;	// P6 change: names times styles can take hours
 
 		for (style = p->styles; style != NULL; style = style->next) {
 			if (strncmp(style->className, classStart, classLen) == 0 && style->className[classLen] == '\0') {
@@ -2841,6 +2865,8 @@ static void nsvg__startElement(void* ud, const char* el, const char** attr)
 {
 	NSVGparser* p = (NSVGparser*)ud;
 
+	if (nsvg__spend(p, sizeof(NSVGshape) + sizeof(NSVGpath)) || nsvg__giveUp(p)) return;	// P6 change
+
 	if (p->defsFlag) {
 		// Skip everything but gradients and styles in defs
 		if (strcmp(el, "linearGradient") == 0) {
@@ -2998,7 +3024,8 @@ static void nsvg__content(void* ud, const char* s)
 		// 3) Allocate propertiesText for each pending style. Commit successful ones to
 		//    p->styles (head-insertion); free any whose allocation fails.
 		for (i = 0; i < nstyles; i++) {
-			styles[i]->propertiesText = nsvg__strndup(propsStart, (size_t)(propsEnd - propsStart));
+			// P6 change: every selector gets its own copy
+			styles[i]->propertiesText = nsvg__spend(p, (size_t)(propsEnd - propsStart)) ? NULL : nsvg__strndup(propsStart, (size_t)(propsEnd - propsStart));
 			if (styles[i]->propertiesText == NULL) {
 				free(styles[i]->className);
 				free(styles[i]);
@@ -3149,6 +3176,7 @@ static void nsvg__createGradients(NSVGparser* p)
 	NSVGshape* shape;
 
 	for (shape = p->image->shapes; shape != NULL; shape = shape->next) {
+		if (nsvg__giveUp(p)) return;	// P6 change: shapes times gradients
 		if (shape->fill.type == NSVG_PAINT_UNDEF) {
 			if (shape->fillGradient[0] != '\0') {
 				float inv[6], localBounds[4];
@@ -3176,6 +3204,11 @@ static void nsvg__createGradients(NSVGparser* p)
 
 NSVGimage* nsvgParse(char* input, const char* units, float dpi)
 {
+	return nsvgParseLimited(input, units, dpi, NULL, NULL, NULL);
+}
+
+NSVGimage* nsvgParseLimited(char* input, const char* units, float dpi, int (*stop)(void* arg), void* stopArg, int* gaveUp)
+{
 	NSVGparser* p;
 	NSVGimage* ret = 0;
 
@@ -3184,6 +3217,8 @@ NSVGimage* nsvgParse(char* input, const char* units, float dpi)
 		return NULL;
 	}
 	p->dpi = dpi;
+	p->stop = stop;
+	p->stopArg = stopArg;
 
 	nsvg__parseXML(input, nsvg__startElement, nsvg__endElement, nsvg__content, p);
 
@@ -3193,6 +3228,7 @@ NSVGimage* nsvgParse(char* input, const char* units, float dpi)
 	// Scale to viewBox
 	nsvg__scaleToViewbox(p, units);
 
+	if (gaveUp) *gaveUp = p->stopped;
 	ret = p->image;
 	p->image = NULL;
 

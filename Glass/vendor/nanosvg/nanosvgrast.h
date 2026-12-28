@@ -124,6 +124,7 @@ struct NSVGrasterizer
 {
 	int (*stop)(void* arg);	// P6 change: asked now and then, nonzero = give up (set after nsvgCreateRasterizer)
 	void* stopArg;
+	int full;	// P6 change: a shape went over NSVG__MAX_POINTS or NSVG__MAX_EDGES, the picture is incomplete
 
 	float px, py;
 
@@ -242,6 +243,32 @@ static int nsvg__ptEquals(float x1, float y1, float x2, float y2, float tol)
 	return dx*dx + dy*dy < tol*tol;
 }
 
+#define NSVG__MAX_POINTS		1000000
+#define NSVG__MAX_EDGES			4000000
+#define NSVG__MAX_DASHES		100000
+
+// P6 change: nonzero = give up
+static int nsvg__giveUp2(NSVGrasterizer* r)
+{
+	return r->full || (r->stop && r->stop(r->stopArg));
+}
+
+// P6 change: room for one more point, 0 when there is none
+static int nsvg__roomForPoint(NSVGrasterizer* r)
+{
+	if (r->npoints+1 > r->cpoints) {
+		int count = r->cpoints > 0 ? r->cpoints * 2 : 64;
+		NSVGpoint* points = r->npoints < NSVG__MAX_POINTS ? (NSVGpoint*)realloc(r->points, sizeof(NSVGpoint) * count) : NULL;
+		if (points == NULL) {
+			r->full = 1;
+			return 0;
+		}
+		r->points = points;
+		r->cpoints = count;
+	}
+	return 1;
+}
+
 static void nsvg__addPathPoint(NSVGrasterizer* r, float x, float y, int flags)
 {
 	NSVGpoint* pt;
@@ -254,11 +281,7 @@ static void nsvg__addPathPoint(NSVGrasterizer* r, float x, float y, int flags)
 		}
 	}
 
-	if (r->npoints+1 > r->cpoints) {
-		r->cpoints = r->cpoints > 0 ? r->cpoints * 2 : 64;
-		r->points = (NSVGpoint*)realloc(r->points, sizeof(NSVGpoint) * r->cpoints);
-		if (r->points == NULL) return;
-	}
+	if (!nsvg__roomForPoint(r)) return;	// P6 change
 
 	pt = &r->points[r->npoints];
 	pt->x = x;
@@ -269,11 +292,7 @@ static void nsvg__addPathPoint(NSVGrasterizer* r, float x, float y, int flags)
 
 static void nsvg__appendPathPoint(NSVGrasterizer* r, NSVGpoint pt)
 {
-	if (r->npoints+1 > r->cpoints) {
-		r->cpoints = r->cpoints > 0 ? r->cpoints * 2 : 64;
-		r->points = (NSVGpoint*)realloc(r->points, sizeof(NSVGpoint) * r->cpoints);
-		if (r->points == NULL) return;
-	}
+	if (!nsvg__roomForPoint(r)) return;	// P6 change
 	r->points[r->npoints] = pt;
 	r->npoints++;
 }
@@ -281,17 +300,19 @@ static void nsvg__appendPathPoint(NSVGrasterizer* r, NSVGpoint pt)
 static void nsvg__duplicatePoints(NSVGrasterizer* r)
 {
 	if (r->npoints > r->cpoints2) {
+		NSVGpoint* points = (NSVGpoint*)realloc(r->points2, sizeof(NSVGpoint) * r->npoints);
+		if (points == NULL) {	// P6 change
+			r->full = 1;
+			r->npoints2 = 0;
+			return;
+		}
+		r->points2 = points;
 		r->cpoints2 = r->npoints;
-		r->points2 = (NSVGpoint*)realloc(r->points2, sizeof(NSVGpoint) * r->cpoints2);
-		if (r->points2 == NULL) return;
 	}
 
 	memcpy(r->points2, r->points, sizeof(NSVGpoint) * r->npoints);
 	r->npoints2 = r->npoints;
 }
-
-#define NSVG__MAX_EDGES			4000000
-#define NSVG__MAX_DASHES		100000
 
 static void nsvg__addEdge(NSVGrasterizer* r, float x0, float y0, float x1, float y1)
 {
@@ -303,15 +324,22 @@ static void nsvg__addEdge(NSVGrasterizer* r, float x0, float y0, float x1, float
 
 	// P6 change: a shape this complex is not a window layout, stop before memory runs out
 	if (r->nedges >= NSVG__MAX_EDGES)
+		r->full = 1;
+	if (r->full)
 		return;
 	// P6 change: beyond this the fixed point numbers below overflow (also drops NaN)
 	if (!(fabsf(x0) < 1e6f && fabsf(y0) < 1e6f && fabsf(x1) < 1e6f && fabsf(y1) < 1e6f))
 		return;
 
 	if (r->nedges+1 > r->cedges) {
-		r->cedges = r->cedges > 0 ? r->cedges * 2 : 64;
-		r->edges = (NSVGedge*)realloc(r->edges, sizeof(NSVGedge) * r->cedges);
-		if (r->edges == NULL) return;
+		int count = r->cedges > 0 ? r->cedges * 2 : 64;
+		NSVGedge* edges = (NSVGedge*)realloc(r->edges, sizeof(NSVGedge) * count);
+		if (edges == NULL) {	// P6 change
+			r->full = 1;
+			return;
+		}
+		r->edges = edges;
+		r->cedges = count;
 	}
 
 	e = &r->edges[r->nedges];
@@ -394,6 +422,7 @@ static void nsvg__flattenShape(NSVGrasterizer* r, NSVGshape* shape, float scale)
 		// Flatten path
 		nsvg__addPathPoint(r, path->pts[0]*scale, path->pts[1]*scale, 0);
 		for (i = 0; i < path->npts-1; i += 3) {
+			if (nsvg__giveUp2(r)) return;	// P6 change
 			float* p = &path->pts[i*2];
 			nsvg__flattenCubicBez(r, p[0]*scale,p[1]*scale, p[2]*scale,p[3]*scale, p[4]*scale,p[5]*scale, p[6]*scale,p[7]*scale, 0, 0);
 		}
@@ -662,6 +691,7 @@ static void nsvg__expandStroke(NSVGrasterizer* r, NSVGpoint* points, int npoints
 	}
 
 	for (j = s; j < e; ++j) {
+		if ((j & 63) == 0 && nsvg__giveUp2(r)) return;	// P6 change: a round join can have a thousand edges
 		if (p1->flags & NSVG_PT_CORNER) {
 			if (lineJoin == NSVG_JOIN_ROUND)
 				nsvg__roundJoin(r, &left, &right, p0, p1, lineWidth, ncap);
@@ -761,11 +791,12 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 	float lineWidth = shape->strokeWidth * scale;
 
 	for (path = shape->paths; path != NULL; path = path->next) {
-		if (r->stop && r->stop(r->stopArg)) return;	// P6 change
+		if (nsvg__giveUp2(r)) return;	// P6 change
 		// Flatten path
 		r->npoints = 0;
 		nsvg__addPathPoint(r, path->pts[0]*scale, path->pts[1]*scale, NSVG_PT_CORNER);
 		for (i = 0; i < path->npts-1; i += 3) {
+			if (nsvg__giveUp2(r)) return;	// P6 change
 			float* p = &path->pts[i*2];
 			nsvg__flattenCubicBez(r, p[0]*scale,p[1]*scale, p[2]*scale,p[3]*scale, p[4]*scale,p[5]*scale, p[6]*scale,p[7]*scale, 0, NSVG_PT_CORNER);
 		}
@@ -817,6 +848,7 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 
 			ndash = 0;
 			for (j = 1; j < r->npoints2 && ndash < NSVG__MAX_DASHES; ) {
+				if (((j + ndash) & 63) == 0 && nsvg__giveUp2(r)) return;	// P6 change
 				float dx = r->points2[j].x - cur.x;
 				float dy = r->points2[j].y - cur.y;
 				float dist = sqrtf(dx*dx + dy*dy);
