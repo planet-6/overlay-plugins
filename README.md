@@ -106,7 +106,7 @@ Difference/tools/run_tests.sh
 ### Making a release
 
 ```sh
-scripts/make_release.sh v1.1.1      # --skip-tests skips the suites
+scripts/make_release.sh v1.1.2      # --skip-tests skips the suites
 ```
 
 refuses a working tree with uncommitted changes (unless `--allow-dirty`) and
