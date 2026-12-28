@@ -169,6 +169,18 @@ a file loads 10.8 ms.
 - Known and harmless: macOS keeps about 0.8 MB per created and removed instance (compiled shaders of any
   plugin, reproduced with a trivial one). Playback itself does not grow.
 
+## Windows (test build, not yet proven in a real Arena)
+
+- `windows.cmake` builds `Glass.dll` (x64). Everything that differs between the systems is in `src/PlatformMac.cpp` and
+  `src/PlatformWin.cpp` (paths, file times, pictures: ImageIO or WIC); the rest is shared.
+- The shaders are inside the .dll. Characters outside ASCII (comments) become `?`: some drivers refuse them.
+- The C++ runtime is linked in, so no Visual C++ package is needed.
+- `.github/workflows/glass-windows.yml` builds with MSVC and runs the same tests on Mesa llvmpipe (no graphics
+  card there). It keeps a zip as a build artifact and publishes nothing.
+- On a Mac: build with llvm-mingw (`-DP6_GLEW_SOURCE=.../glew.c -DP6_BUILD_TESTS=ON`) and run `glass_tool.exe test` and
+  `dll_smoke.exe Glass.dll` under Wine, which uses the real GPU.
+- Open until someone tests it: NVIDIA, AMD and Intel drivers, speed, first frame, encoding of the path Arena sends.
+
 ## Verify
 
 `tools/run_tests.sh` (all 120 glass x layout pairs: padding never sampled, black stays black; grey

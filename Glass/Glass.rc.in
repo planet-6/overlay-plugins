@@ -1,0 +1,22 @@
+1 VERSIONINFO
+FILEVERSION @P6_VERSION_COMMAS@,0
+PRODUCTVERSION @P6_VERSION_COMMAS@,0
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "CompanyName", "Planet 6"
+			VALUE "FileDescription", "P6 Overlay Glass (FFGL effect for Resolume)"
+			VALUE "FileVersion", "@P6_OVERLAY_VERSION@"
+			VALUE "ProductName", "P6 Overlay"
+			VALUE "ProductVersion", "@P6_OVERLAY_VERSION@"
+			VALUE "OriginalFilename", "Glass.dll"
+			VALUE "LegalCopyright", "GPL-3.0, github.com/planet-6/overlay-plugins"
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x409, 1200
+	END
+END

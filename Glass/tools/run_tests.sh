@@ -16,6 +16,6 @@ if [ ! -f "$SDK" ]; then
 fi
 clang++ -std=c++17 -O2 -Wall -Wextra -Wno-deprecated-declarations -Wno-unused-parameter \
 	-I"$HERE/src" -isystem "$HERE/vendor/nanosvg" -I"$HERE/../vendor/ffgl/source/lib" -DGLASS_SHADER_DIR="\"$HERE/shaders\"" -DTEST_OUT_DIR="\"$OUT\"" $SANITIZE \
-	"$HERE/tools/glass_tool.cpp" "$HERE/src/GlassPlugin.cpp" "$HERE/src/ShapeFile.cpp" "$HERE/src/Chase.cpp" "$SDK" \
+	"$HERE/tools/glass_tool.cpp" "$HERE/src/GlassPlugin.cpp" "$HERE/src/ShapeFile.cpp" "$HERE/src/PlatformMac.cpp" "$HERE/tools/gl_context_mac.cpp" "$HERE/src/Chase.cpp" "$SDK" \
 	-framework OpenGL -framework CoreFoundation -framework CoreGraphics -framework ImageIO -o "$OUT/glass_tool"
 "$OUT/glass_tool" "${1:-test}"

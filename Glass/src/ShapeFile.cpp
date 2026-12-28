@@ -1,7 +1,6 @@
 #include "ShapeFile.h"
 
-#include <CoreGraphics/CoreGraphics.h>
-#include <ImageIO/ImageIO.h>
+#include "Platform.h"
 
 #include <algorithm>
 #include <cctype>
@@ -11,7 +10,6 @@
 #include <fstream>
 #include <memory>
 #include <sstream>
-#include <sys/stat.h>
 
 #define NANOSVG_IMPLEMENTATION
 #define NANOSVGRAST_IMPLEMENTATION
@@ -82,7 +80,7 @@ struct Canvas
 
 bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error, const std::atomic< bool >* stop )
 {
-	std::ifstream file( path, std::ios::binary | std::ios::ate );
+	std::ifstream file( platform::NativePath( path ), std::ios::binary | std::ios::ate );
 	if( file.tellg() > kMaxBytes )
 	{
 		error = "the SVG is larger than 32 MB";
@@ -185,47 +183,27 @@ bool ReadSvg( const std::string& path, Canvas& canvas, std::string& error, const
 
 bool ReadPicture( const std::string& path, Canvas& canvas, std::string& error )
 {
-	if( std::ifstream( path, std::ios::binary | std::ios::ate ).tellg() > kMaxPicture )
+	if( std::ifstream( platform::NativePath( path ), std::ios::binary | std::ios::ate ).tellg() > kMaxPicture )
 	{
 		error = "the picture is larger than 256 MB";
 		return false;
 	}
-	struct Release
-	{
-		void operator()( const void* p ) const { if( p ) CFRelease( p ); }
+	platform::GreyCanvas grey;
+	const auto           fit = [ &canvas ]( double width, double height ) {
+        canvas.Init( width, height );
+        platform::GreyCanvas size;
+        size.width       = canvas.artW;
+        size.height      = canvas.artH;
+        size.exactWidth  = canvas.exactW;
+        size.exactHeight = canvas.exactH;
+        return size;
 	};
-	std::unique_ptr< const void, Release > url( CFURLCreateFromFileSystemRepresentation( nullptr, reinterpret_cast< const UInt8* >( path.data() ), static_cast< CFIndex >( path.size() ), false ) );
-	std::unique_ptr< const void, Release > source( url ? CGImageSourceCreateWithURL( static_cast< CFURLRef >( url.get() ), nullptr ) : nullptr );
-	CGImageRef                             image = source ? CGImageSourceCreateImageAtIndex( static_cast< CGImageSourceRef >( const_cast< void* >( source.get() ) ), 0, nullptr ) : nullptr;
-	if( image == nullptr )
-	{
-		error = "not a readable picture";
+	if( !platform::ReadGreyPicture( path, kMaxPixels, fit, grey, error ) )
 		return false;
-	}
-	// Do tu je prebrana samo glava, točke se razširijo šele ob risanju
-	if( static_cast< double >( CGImageGetWidth( image ) ) * static_cast< double >( CGImageGetHeight( image ) ) > kMaxPixels )
-	{
-		CGImageRelease( image );
-		error = "the picture has more than 100 megapixels";
-		return false;
-	}
-	canvas.Init( static_cast< double >( CGImageGetWidth( image ) ), static_cast< double >( CGImageGetHeight( image ) ) );
-	// Sivo platno na črni podlagi: prosojno je črno
-	std::vector< unsigned char > grey( static_cast< size_t >( canvas.artW ) * canvas.artH, 0 );
-	CGColorSpaceRef              space   = CGColorSpaceCreateDeviceGray();
-	CGContextRef                 context = CGBitmapContextCreate( grey.data(), canvas.artW, canvas.artH, 8, canvas.artW, space, kCGImageAlphaNone );
-	CGColorSpaceRelease( space );
-	if( context != nullptr )
-	{
-		CGContextSetInterpolationQuality( context, kCGInterpolationHigh );
-		CGContextDrawImage( context, CGRectMake( 0, canvas.artH - canvas.exactH, canvas.exactW, canvas.exactH ), image );
-		CGContextRelease( context );
-	}
-	CGImageRelease( image );
 	canvas.shapes = 1;
 	for( int y = 0; y < canvas.artH; ++y )
 		for( int x = 0; x < canvas.artW; ++x )
-			canvas.Put( x, y, 1, grey[ static_cast< size_t >( y ) * canvas.artW + x ] / 255.0f );
+			canvas.Put( x, y, 1, grey.pixels[ static_cast< size_t >( y ) * canvas.artW + x ] / 255.0f );
 	return true;
 }
 
@@ -447,10 +425,7 @@ bool EndsWith( const std::string& path, const char* extension )
 
 std::uint64_t ShapeFileSignature( const std::string& path )
 {
-	struct stat s;
-	if( path.empty() || stat( path.c_str(), &s ) != 0 )
-		return 0;
-	return static_cast< std::uint64_t >( s.st_mtimespec.tv_sec ) * 1000003u + static_cast< std::uint64_t >( s.st_mtimespec.tv_nsec ) + static_cast< std::uint64_t >( s.st_size ) * 31u + 1u;
+	return platform::FileSignature( path );
 }
 
 ShapeField LoadShapeFile( const std::string& path, const std::atomic< bool >* stop )

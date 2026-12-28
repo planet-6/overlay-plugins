@@ -1,0 +1,41 @@
+P6 Overlay Glass for Resolume on Windows - TEST VERSION
+=======================================================
+
+This build passes the automatic tests, but it has not been proven in Resolume
+on real Windows machines yet. Do not use it in a show before you have tested
+it on the machine that runs the show.
+
+Requirements
+- Windows 10 or 11, 64-bit.
+- Resolume Arena or Avenue 7.
+- A graphics card with OpenGL 4.1 and an up-to-date driver.
+
+Install
+1. Quit Resolume.
+2. Right-click the zip > Properties > Unblock (if it is there) > OK, then
+   extract it.
+3. Copy Glass.dll into
+       Documents\Resolume Arena\Extra Effects      (Arena)
+       Documents\Resolume Avenue\Extra Effects     (Avenue)
+   Or add another folder in Resolume's Preferences, Video tab.
+4. Start Resolume. The effect is under Effects, named "P6 Overlay Glass".
+   Drag it into an EMPTY clip slot on the top layer: everything below then
+   plays behind glass.
+
+Please test
+- Does it show up, and does the first picture appear without a freeze?
+- Every Glass and Layout choice, resizing the windows, Frost.
+- Chase and Strobe against the BPM.
+- A Shape File (.svg and .png), also from a folder with special letters.
+- Remove the effect, undo, open another composition, quit Resolume.
+- One hour of playback with your usual layers.
+
+If something is wrong, send the Resolume log (Help menu or
+%APPDATA%\Resolume Arena), your graphics card and its driver version:
+https://github.com/planet-6/overlay-plugins/issues
+
+Uninstall: quit Resolume and delete Glass.dll.
+
+WARNING, flashing light: Strobe and other fast patterns can flash the whole
+wall far more than three times per second, which can trigger seizures in people
+with photosensitive epilepsy. Warn the audience and keep it short.

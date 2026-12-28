@@ -9,13 +9,18 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
 endif()
 
-if(NOT APPLE)
-    message(FATAL_ERROR "Glass currently only targets macOS (FFGL .bundle build).")
+if(NOT APPLE AND NOT WIN32)
+    message(FATAL_ERROR "Glass targets macOS (.bundle) and Windows (.dll).")
 endif()
 
 # Različica v Info.plist. scripts/make_release.sh jo ob izdaji poda z
 # -DP6_OVERLAY_VERSION=..., da imajo vsi bundli izdaje isto številko.
 set(P6_OVERLAY_VERSION "1.0.0" CACHE STRING "Version written into Info.plist")
+if(WIN32)
+    include("${CMAKE_SOURCE_DIR}/windows.cmake")
+    return()
+endif()
+
 # Izdajni bundle (scripts/make_release.sh) nosi shaderje v
 # Contents/Resources/shaders in jih bere od tam, zato deluje na vsakem Macu.
 # Razvojna gradnja (OFF) jih bere iz izvorne mape, kot doslej.
@@ -40,6 +45,8 @@ add_library(Glass MODULE
     src/Chase.cpp
     src/ShapeFile.h
     src/ShapeFile.cpp
+    src/Platform.h
+    src/PlatformMac.cpp
 )
 
 target_link_libraries(Glass PRIVATE

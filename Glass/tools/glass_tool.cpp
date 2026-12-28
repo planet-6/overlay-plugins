@@ -1,11 +1,11 @@
-// Pravi GlassPlugin s pravimi shaderji brez Arene (CGL, brez okna):
+// Pravi GlassPlugin s pravimi shaderji brez Arene in brez okna:
 //   glass_tool test                       samodejni testi, izhodna koda 0 = vse v redu
 //   glass_tool bench                      čas na sličico (stenska ura, bloki sličic)
 //   glass_tool render W H [i=vrednost..] [file=pot]  rgba sličice s stdin na stdout (i = indeks ali ime parametra)
 //   glass_tool shape pot                  naloži datoteko in izpiše šipe
 #include "GlassPlugin.h"
-
-#include <OpenGL/OpenGL.h>
+#include "Platform.h"
+#include "gl_context.h"
 
 #include <algorithm>
 #include <chrono>
@@ -13,16 +13,19 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <thread>
 #include <vector>
 
-#include <CoreGraphics/CoreGraphics.h>
-#include <ImageIO/ImageIO.h>
-
 #include <fcntl.h>
+#include <fstream>
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 static int checks = 0, failures = 0;
 #define CHECK( c, ... )                                          \
@@ -39,17 +42,6 @@ static int checks = 0, failures = 0;
 	} while( 0 )
 
 using Bytes = std::vector< unsigned char >;
-
-static void MakeContext()
-{
-	CGLPixelFormatAttribute attrs[] = { kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_GL4_Core, kCGLPFAAccelerated, (CGLPixelFormatAttribute)0 };
-	CGLPixelFormatObj       pix;
-	CGLContextObj           ctx;
-	GLint                   n = 0;
-	if( CGLChoosePixelFormat( attrs, &pix, &n ) != kCGLNoError || CGLCreateContext( pix, nullptr, &ctx ) != kCGLNoError )
-		std::exit( 2 );
-	CGLSetCurrentContext( ctx );
-}
 
 // Gostitelj: vhodna tekstura s praznim robom (magenta), svoj FBO, vklopljen blend
 struct Host
@@ -163,13 +155,29 @@ static Bytes Fill( int w, int h, int r, int g, int b )
 static std::string WriteFile( const char* name, const std::string& text )
 {
 	const std::string path = std::string( TEST_OUT_DIR ) + "/" + name;
-	if( FILE* f = std::fopen( path.c_str(), "wb" ) )
-	{
-		std::fwrite( text.data(), 1, text.size(), f );
-		std::fclose( f );
-	}
+	std::ofstream( platform::NativePath( path ), std::ios::binary ).write( text.data(), static_cast< std::streamsize >( text.size() ) );
 	return path;
 }
+// Slika BMP: bits je 1 (samo črna) ali 24, shade vrne sivino točke, y od zgoraj
+static std::string Bitmap( int w, int h, int bits, const std::function< int( int, int ) >& shade )
+{
+	const size_t row = ( size_t( w ) * bits + 31 ) / 32 * 4, start = bits == 1 ? 62 : 54;
+	std::string  bmp( start + row * h, '\0' );
+	const auto   put = [ &bmp ]( size_t at, unsigned v, int bytes ) {
+        for( int i = 0; i < bytes; ++i )
+            bmp[ at + size_t( i ) ] = char( v >> ( 8 * i ) );
+	};
+	put( 0, 0x4d42, 2 ), put( 2, unsigned( bmp.size() ), 4 ), put( 10, unsigned( start ), 4 ), put( 14, 40, 4 );
+	put( 18, unsigned( w ), 4 ), put( 22, unsigned( h ), 4 ), put( 26, 1, 2 ), put( 28, unsigned( bits ), 2 );
+	if( bits == 1 )
+		put( 58, 0xffffff, 4 );// druga barva palete
+	else
+		for( int y = 0; y < h; ++y )
+			for( int x = 0; x < w; ++x )
+				std::memset( &bmp[ start + size_t( h - 1 - y ) * row + size_t( x ) * 3 ], shade( x, y ), 3 );
+	return bmp;
+}
+
 static std::string Svg( const std::string& body, const char* box = "0 0 2560 1024" )
 {
 	return std::string( "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"" ) + box + "\">" + body + "</svg>";
@@ -223,6 +231,19 @@ static void TestShapes()
 		CHECK( took < 0.5, "removing the effect waited %.1f s for the file", took );
 	}
 	CHECK( !LoadShapeFile( WriteFile( "bad.png", "not a picture" ) ).error.empty(), "bad png accepted" );
+	{
+		// Slika: belo na črnem, dve okni, levo manjše in višje. Ime s šumniki.
+		const ShapeField f = LoadShapeFile( WriteFile( "slika š.bmp", Bitmap( 1280, 512, 24, []( int x, int y ) {
+			return ( x >= 100 && x < 300 && y >= 50 && y < 250 ) || ( x >= 600 && x < 1200 && y >= 100 && y < 500 ) ? 255 : 0;
+		} ) ) );
+		CHECK( f.panes == 2, "picture: %d panes %s", f.panes, f.error.c_str() );
+		if( f.panes == 2 )
+		{
+			const int left = f.boxes[ 8 ] < f.boxes[ 16 ] ? 1 : 2;
+			CHECK( std::abs( f.boxes[ left * 8 + 2 ] - 200.0f / 1280.0f * 1.25f ) < 0.003f && std::abs( f.boxes[ left * 8 + 3 ] - 100.0f / 512.0f ) < 0.003f, "picture pane size %.4f %.4f", f.boxes[ left * 8 + 2 ], f.boxes[ left * 8 + 3 ] );
+			CHECK( f.boxes[ left * 8 + 1 ] > f.boxes[ ( 3 - left ) * 8 + 1 ], "picture is upside down" );
+		}
+	}
 	CHECK( !LoadShapeFile( "/no/such/file.svg" ).error.empty(), "missing file accepted" );
 
 	const ShapeField f = LoadShapeFile( fivePath );
@@ -949,29 +970,14 @@ static void TestHost()
 		other.join();
 		CHECK( !field.error.empty() && took < 3.0, "parsing did not stop: %.1f s", took );
 
-		// Črna slika z 10100 x 10000 točkami: na disku nekaj kilobajtov, zavrnjena že po velikosti
-		{
-			const size_t      w = 10100, h = 10000, row = ( w + 7 ) / 8;
-			const Bytes       black( row * h, 0 );
-			const std::string path  = std::string( TEST_OUT_DIR ) + "/bomb.png";
-			CGColorSpaceRef   space = CGColorSpaceCreateDeviceGray();
-			CGDataProviderRef data  = CGDataProviderCreateWithData( nullptr, black.data(), black.size(), nullptr );
-			CGImageRef        image = CGImageCreate( w, h, 1, 1, row, space, CGBitmapInfo( kCGImageAlphaNone ), data, nullptr, false, kCGRenderingIntentDefault );
-			CFURLRef          url   = CFURLCreateFromFileSystemRepresentation( nullptr, reinterpret_cast< const UInt8* >( path.data() ), CFIndex( path.size() ), false );
-			CGImageDestinationRef out = CGImageDestinationCreateWithURL( url, CFSTR( "public.png" ), 1, nullptr );
-			CGImageDestinationAddImage( out, image, nullptr );
-			CHECK( CGImageDestinationFinalize( out ), "test picture not written" );
-			CFRelease( out );
-			CFRelease( url );
-			CGImageRelease( image );
-			CGDataProviderRelease( data );
-			CGColorSpaceRelease( space );
-		}
-		CHECK( LoadShapeFile( std::string( TEST_OUT_DIR ) + "/bomb.png" ).error.find( "megapixels" ) != std::string::npos, "a huge picture was not refused" );
-		for( const char* name : { "bomb_curves.svg", "bomb_points.svg", "bomb_stops.svg", "bomb_rules.svg", "bomb_styles.svg", "bomb.png" } )
+		// Črna slika z 10100 x 10000 točkami, en bit na točko: zavrnjena že po velikosti
+		WriteFile( "bomb.bmp", Bitmap( 10100, 10000, 1, []( int, int ) { return 0; } ) );
+		CHECK( LoadShapeFile( std::string( TEST_OUT_DIR ) + "/bomb.bmp" ).error.find( "megapixels" ) != std::string::npos, "a huge picture was not refused" );
+		for( const char* name : { "bomb_curves.svg", "bomb_points.svg", "bomb_stops.svg", "bomb_rules.svg", "bomb_styles.svg", "bomb.bmp" } )
 			std::remove( ( std::string( TEST_OUT_DIR ) + "/" + name ).c_str() );
 	}
 
+#ifndef _WIN32
 	// Datoteka na disku, ki ne odgovarja (cev brez pisca): odstranitev efekta ne sme čakati nanjo
 	{
 		const std::string pipe = std::string( TEST_OUT_DIR ) + "/pipe.svg";
@@ -990,6 +996,7 @@ static void TestHost()
 		std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
 		std::remove( pipe.c_str() );
 	}
+#endif
 }
 
 static int Test()
@@ -1204,7 +1211,15 @@ static void Bench()
 
 int main( int argc, char** argv )
 {
-	MakeContext();
+	if( !MakeGLContext() )
+	{
+		std::fprintf( stderr, "no OpenGL 4.1 core context\n" );
+		return 2;
+	}
+#ifdef _WIN32
+	_setmode( _fileno( stdin ), _O_BINARY );
+	_setmode( _fileno( stdout ), _O_BINARY );
+#endif
 	if( argc > 1 && !std::strcmp( argv[ 1 ], "test" ) )
 		return Test();
 	if( argc > 1 && !std::strcmp( argv[ 1 ], "bench" ) )

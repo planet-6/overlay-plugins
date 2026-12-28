@@ -1,12 +1,16 @@
 #include "GlassPlugin.h"
 
+#include "Platform.h"
+#ifdef P6_SHADERS_EMBEDDED
+#include "ShaderData.h"
+#endif
+
 #include <ffglex/FFGLScopedFBOBinding.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <dlfcn.h>
 #include <fstream>
 #include <new>
 #include <sstream>
@@ -38,14 +42,22 @@ bool HasWindowSize( int layout ) { return layout != 0 && layout != 7 && layout !
 
 const char kGLSLVersion[] = "#version 410 core\n";
 
+#ifdef P6_SHADERS_EMBEDDED
+// Na Windowsu so shaderji v .dll (windows.cmake), da je plugin ena sama datoteka
+std::string LoadShaderFile( const char* filename )
+{
+	for( const EmbeddedShader& shader : kEmbeddedShaders )
+		if( std::string( shader.name ) == filename )
+			return std::string( reinterpret_cast< const char* >( shader.data ), shader.size );
+	FFGLLog::LogToHost( ( std::string( "Glass: shader missing: " ) + filename ).c_str() );
+	return std::string();
+}
+#else
 // Razvojna gradnja bere shaderje iz izvorne mape, izdajna iz bundla (kot v Displace).
 std::string ShaderDir()
 {
 #ifdef P6_SHADERS_IN_BUNDLE
-	Dl_info info{};
-	if( dladdr( reinterpret_cast< const void* >( &ShaderDir ), &info ) == 0 || info.dli_fname == nullptr )
-		return std::string();
-	const std::string binary   = info.dli_fname;
+	const std::string binary   = platform::ModulePath();
 	const std::size_t macos    = binary.rfind( '/' );
 	const std::size_t contents = ( macos == std::string::npos || macos == 0 ) ? std::string::npos : binary.rfind( '/', macos - 1 );
 	if( contents == std::string::npos )
@@ -66,6 +78,7 @@ std::string LoadShaderFile( const char* filename )
 		FFGLLog::LogToHost( ( "Glass: shader file NOT readable: " + path ).c_str() );
 	return contents.str();
 }
+#endif
 
 // Med našim izrisom velja privzeto stanje OpenGL, na koncu pa spet gostiteljevo. Brez tega bi se
 // tuj ostanek (maska barv, izločanje ploskev, sampler) zapekel v shranjeno obliko stekla, ostanek
@@ -292,9 +305,7 @@ GlassPlugin::~GlassPlugin()
 	else
 	{
 		// Koda niti mora ostati naložena, tudi če bi Arena plugin medtem odstranila
-		Dl_info info{};
-		if( dladdr( reinterpret_cast< const void* >( &ShaderDir ), &info ) != 0 && info.dli_fname != nullptr )
-			dlopen( info.dli_fname, RTLD_NOW | RTLD_NOLOAD );
+		platform::KeepCodeLoaded();
 		shapeThread.detach();
 	}
 }

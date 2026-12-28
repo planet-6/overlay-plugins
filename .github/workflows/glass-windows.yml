@@ -1,0 +1,69 @@
+# Glass.dll za Windows: gradnja z MSVC, testi na programskem OpenGL (Mesa llvmpipe, stroj nima
+# grafične kartice) in zip za preizkus v Areni. Ne objavi ničesar.
+name: Glass Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-glass]
+    paths: ["Glass/**", "scripts/bundle_smoke.cpp", "release/INSTALL-WINDOWS.txt", ".github/workflows/glass-windows.yml"]
+
+permissions:
+  contents: read
+
+env:
+  MESA: "26.3.3"
+  MESA_SHA256: "13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build
+        run: |
+          VERSION=$(ls release/notes | sed -n 's/^v\([0-9.]*\)\.md$/\1/p' | sort -V | tail -1)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          cmake -S Glass -B build -A x64 -DP6_BUILD_TESTS=ON -DP6_OVERLAY_VERSION="$VERSION"
+          cmake --build build --config Release --parallel
+      - name: Check the DLL
+        run: |
+          DUMPBIN=$(find "/c/Program Files/Microsoft Visual Studio" "/c/Program Files (x86)/Microsoft Visual Studio" -path '*Hostx64/x64/dumpbin.exe' 2>/dev/null | head -1)
+          "$DUMPBIN" -nologo -exports -dependents -headers build/Release/Glass.dll > dll.txt
+          grep -E "machine \(|plugMain|SetLogCallback|\.dll" dll.txt
+          grep -q "plugMain" dll.txt && grep -q "SetLogCallback" dll.txt && grep -q "8664 machine" dll.txt
+          # Brez paketa Visual C++ in brez poti s tega stroja
+          ! grep -iE "vcruntime|msvcp" dll.txt
+          ! grep -aiE "[a-z]:.a.overlay-plugins" build/Release/Glass.dll
+      - name: Software OpenGL for the tests
+        run: |
+          curl -sSfL -o mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA/mesa3d-$MESA-release-msvc.7z"
+          echo "$MESA_SHA256  mesa.7z" | sha256sum -c
+          7z x -y -omesa mesa.7z > /dev/null
+          cp mesa/x64/*.dll build/Release/
+      - name: Load the DLL like a host
+        env: { GALLIUM_DRIVER: llvmpipe }
+        run: cd build/Release && ./dll_smoke.exe Glass.dll 30 640 360
+      - name: Tests
+        env: { GALLIUM_DRIVER: llvmpipe }
+        run: cd build/Release && ./glass_tool.exe test
+      - name: Package
+        if: always() && hashFiles('build/Release/Glass.dll') != ''
+        run: |
+          NAME="P6-Overlay-Glass-v$VERSION-Windows-test"
+          mkdir -p "out/$NAME"
+          cp build/Release/Glass.dll "out/$NAME/"
+          cp release/INSTALL-WINDOWS.txt "out/$NAME/INSTALL.txt"
+          cp LICENSE "out/$NAME/LICENSE.txt"
+          sha256sum "out/$NAME/Glass.dll"
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('out/**') != ''
+        with:
+          name: P6-Overlay-Glass-Windows-test
+          path: out/

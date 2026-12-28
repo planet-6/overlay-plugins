@@ -4,14 +4,20 @@
 // izvorne kode efekta, zato preveri prav tisto, kar uporabnik dobi v zipu:
 // arhitekturo, podpis, shaderje v Contents/Resources in GL brez napak.
 //
+// Na Windowsu enako za .dll (dll_smoke, gradi ga Glass/windows.cmake).
+//
 // Uporaba: bundle_smoke <pot/do/X.bundle> [sličic] [širina višina]
 // Izhodna koda 0 = vse v redu. Gradi in poganja ga scripts/make_release.sh.
 #include <ffgl/FFGLPlatform.h>
 #include <ffgl/FFGL.h>
 
+#ifdef _WIN32
+#include "gl_context.h"
+#else
 #include <CoreFoundation/CoreFoundation.h>
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -25,7 +31,11 @@ namespace
 std::vector< std::string > g_log;
 
 // Vse, kar plugin pošlje v log gostitelja, se izpiše in shrani za preverbo.
-void CaptureLog( char* line )
+void
+#ifdef _WIN32
+	__stdcall
+#endif
+	CaptureLog( char* line )
 {
 	g_log.emplace_back( line ? line : "" );
 	std::printf( "    log: %s\n", line ? line : "" );
@@ -119,7 +129,24 @@ int main( int argc, char** argv )
 
 	std::printf( "%s\n", bundlePath );
 
-	// 1. Nalaganje kot v Arena: CFBundle, nato plugMain in SetLogCallback.
+	// 1. Nalaganje kot v Arena: CFBundle ali LoadLibrary, nato plugMain in SetLogCallback.
+#ifdef _WIN32
+	// Tu kontekst potrebuje že FF_INITIALISE_V2 (glewInit v SDK)
+	if( !MakeGLContext() )
+	{
+		Fail( "could not create a GL 4.1 core context" );
+		return 1;
+	}
+	const HMODULE library = LoadLibraryA( bundlePath );
+	if( library == nullptr )
+	{
+		std::printf( "  Windows error %lu\n", GetLastError() );
+		Fail( "LoadLibrary (architecture or a missing library)" );
+		return 1;
+	}
+	auto main      = reinterpret_cast< FF_Main_FuncPtr >( reinterpret_cast< void* >( GetProcAddress( library, "plugMain" ) ) );
+	auto setLogger = reinterpret_cast< FF_SetLogCallback_FuncPtr >( reinterpret_cast< void* >( GetProcAddress( library, "SetLogCallback" ) ) );
+#else
 	CFURLRef url = CFURLCreateFromFileSystemRepresentation( kCFAllocatorDefault,
 	                                                        reinterpret_cast< const UInt8* >( bundlePath ),
 	                                                        static_cast< CFIndex >( std::strlen( bundlePath ) ), true );
@@ -148,6 +175,7 @@ int main( int argc, char** argv )
 	}
 	auto main      = reinterpret_cast< FF_Main_FuncPtr >( CFBundleGetFunctionPointerForName( bundle, CFSTR( "plugMain" ) ) );
 	auto setLogger = reinterpret_cast< FF_SetLogCallback_FuncPtr >( CFBundleGetFunctionPointerForName( bundle, CFSTR( "SetLogCallback" ) ) );
+#endif
 	if( !main )
 	{
 		Fail( "plugMain not exported" );
@@ -178,6 +206,7 @@ int main( int argc, char** argv )
 	std::printf( "  %u parameters\n", numParams );
 
 	// 2. GL 4.1 core kontekst brez okna, gostiteljev FBO in oblazinjen vhod.
+#ifndef _WIN32
 	CGLPixelFormatAttribute attrs[] = {
 		kCGLPFAOpenGLProfile, static_cast< CGLPixelFormatAttribute >( kCGLOGLPVersion_GL4_Core ),
 		kCGLPFAAccelerated,
@@ -196,6 +225,7 @@ int main( int argc, char** argv )
 	}
 	CGLDestroyPixelFormat( pixelFormat );
 	CGLSetCurrentContext( context );
+#endif
 	std::printf( "  GL %s, %s\n", glGetString( GL_VERSION ), glGetString( GL_RENDERER ) );
 
 	GLuint inputTex = 0, outputTex = 0, hostFbo = 0;
@@ -302,8 +332,14 @@ int main( int argc, char** argv )
 	glDeleteFramebuffers( 1, &hostFbo );
 	glDeleteTextures( 1, &outputTex );
 	glDeleteTextures( 1, &inputTex );
+#ifdef _WIN32
+	// Arena ob ponovnem pregledu pluginov .dll odstrani: tudi to ne sme pasti
+	if( !FreeLibrary( library ) )
+		Fail( "FreeLibrary" );
+#else
 	CGLSetCurrentContext( nullptr );
 	CGLDestroyContext( context );
+#endif
 
 	std::printf( "  %s\n", g_failures == 0 ? "OK" : "FAILED" );
 	return g_failures == 0 ? 0 : 1;
