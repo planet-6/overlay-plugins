@@ -932,7 +932,9 @@ static void TestHost()
 		WriteFile( "bomb_curves.svg", Svg( "<path d='M0 0" + many( "C99999 99999 -99999 99999 9 1C99999 99999 -99999 99999 1 9", 5000 ) + "Z'/>" ) );
 		WriteFile( "bomb_points.svg", Svg( "<path d='M0 0h" + many( "1 ", 9000000 ) + "'/>" ) );
 		WriteFile( "bomb_styles.svg", Svg( styles + "</style><path class='" + many( "z ", 2000000 ) + "' d='M0 0h9v9z'/>" ) );
-		for( const char* name : { "bomb_curves.svg", "bomb_points.svg" } )
+		WriteFile( "bomb_stops.svg", Svg( "<linearGradient id='g'>" + many( "<stop offset='1'/>", 10000 ) + "</linearGradient>" + many( "<path fill='url(#g)' d='M0 0h9v9z'/>", 5000 ) ) );
+		WriteFile( "bomb_rules.svg", Svg( "<style>" + many( ".a{}", 6000000 ) + "</style><path d='M0 0h9v9z'/>" ) );
+		for( const char* name : { "bomb_curves.svg", "bomb_points.svg", "bomb_stops.svg", "bomb_rules.svg" } )
 			CHECK( LoadShapeFile( std::string( TEST_OUT_DIR ) + "/" + name ).error == "the SVG is too complex", "%s was not refused", name );
 
 		// Branje te datoteke traja minute: odstranitev efekta ga mora ustaviti
@@ -966,7 +968,7 @@ static void TestHost()
 			CGColorSpaceRelease( space );
 		}
 		CHECK( LoadShapeFile( std::string( TEST_OUT_DIR ) + "/bomb.png" ).error.find( "megapixels" ) != std::string::npos, "a huge picture was not refused" );
-		for( const char* name : { "bomb_curves.svg", "bomb_points.svg", "bomb_styles.svg", "bomb.png" } )
+		for( const char* name : { "bomb_curves.svg", "bomb_points.svg", "bomb_stops.svg", "bomb_rules.svg", "bomb_styles.svg", "bomb.png" } )
 			std::remove( ( std::string( TEST_OUT_DIR ) + "/" + name ).c_str() );
 	}
 

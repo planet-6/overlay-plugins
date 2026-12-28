@@ -905,6 +905,8 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
 	}
 	if (stops == NULL) return NULL;
 
+	// P6 change: every shape gets its own copy of all stops
+	if (nsvg__spend(p, sizeof(NSVGgradient) + sizeof(NSVGgradientStop)*(size_t)nstops)) return NULL;
 	grad = (NSVGgradient*)malloc(sizeof(NSVGgradient) + sizeof(NSVGgradientStop)*(nstops-1));
 	if (grad == NULL) return NULL;
 
@@ -3025,7 +3027,7 @@ static void nsvg__content(void* ud, const char* s)
 		//    p->styles (head-insertion); free any whose allocation fails.
 		for (i = 0; i < nstyles; i++) {
 			// P6 change: every selector gets its own copy
-			styles[i]->propertiesText = nsvg__spend(p, (size_t)(propsEnd - propsStart)) ? NULL : nsvg__strndup(propsStart, (size_t)(propsEnd - propsStart));
+			styles[i]->propertiesText = nsvg__spend(p, sizeof(NSVGstyleDeclaration) + 32 + (size_t)(propsEnd - propsStart)) ? NULL : nsvg__strndup(propsStart, (size_t)(propsEnd - propsStart));
 			if (styles[i]->propertiesText == NULL) {
 				free(styles[i]->className);
 				free(styles[i]);
